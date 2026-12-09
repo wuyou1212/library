@@ -26,6 +26,19 @@ enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
         }
     }
 
+    var subtitle: String {
+        switch self {
+        case .paperMono: return "经典微暖画廊白"
+        case .warmLinen: return "柔和复古护眼宣纸"
+        case .sageStudio: return "淡雅青苔书斋绿"
+        case .slateMist: return "克制冷峻建筑灰"
+        case .roseParchment: return "温润浅绯手札纸"
+        case .charcoalInk: return "低眩光深炭墨黑"
+        case .espressoNight: return "暖调咖啡羊皮夜"
+        case .midnightPrussian: return "静谧普鲁士蓝夜"
+        }
+    }
+
     var isDark: Bool {
         switch self {
         case .charcoalInk, .espressoNight, .midnightPrussian: return true
@@ -37,6 +50,7 @@ enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .paperMono:
             return ArchivePalette(
+                isDark: false,
                 background: Color(hex: 0xF5F4F0),
                 surface: Color(hex: 0xFAF9F6),
                 surfaceSubtle: Color(hex: 0xECEAE3),
@@ -51,10 +65,16 @@ enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
                 statusOk: Color(hex: 0x2F6B48),
                 statusWarn: Color(hex: 0x9A6B22),
                 statusError: Color(hex: 0xA83A32),
-                gridLine: Color(hex: 0x161614).opacity(0.035)
+                gridLine: Color(hex: 0x161614).opacity(0.035),
+                bookBoardFront: Color(hex: 0xFCFAF6),
+                bookBoardSpine: Color(hex: 0xF0EDE5),
+                bookPageTop: Color(hex: 0xF7F4EC),
+                bookEdge: Color(hex: 0xCFCAC0),
+                bookShadow: Color.black.opacity(0.18)
             )
         case .warmLinen:
             return ArchivePalette(
+                isDark: false,
                 background: Color(hex: 0xF2ECE1),
                 surface: Color(hex: 0xF9F4EB),
                 surfaceSubtle: Color(hex: 0xE7DFD0),
@@ -69,10 +89,16 @@ enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
                 statusOk: Color(hex: 0x3A6B4A),
                 statusWarn: Color(hex: 0xA16921),
                 statusError: Color(hex: 0xA93E35),
-                gridLine: Color(hex: 0x241E17).opacity(0.038)
+                gridLine: Color(hex: 0x241E17).opacity(0.038),
+                bookBoardFront: Color(hex: 0xFCF7EE),
+                bookBoardSpine: Color(hex: 0xEAE0CF),
+                bookPageTop: Color(hex: 0xF4ECDD),
+                bookEdge: Color(hex: 0xCBBFA9),
+                bookShadow: Color(hex: 0x2E2216).opacity(0.18)
             )
         case .sageStudio:
             return ArchivePalette(
+                isDark: false,
                 background: Color(hex: 0xEDF1EC),
                 surface: Color(hex: 0xF5F8F4),
                 surfaceSubtle: Color(hex: 0xE1E8DF),
@@ -87,10 +113,16 @@ enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
                 statusOk: Color(hex: 0x2B6F4C),
                 statusWarn: Color(hex: 0x9A6B22),
                 statusError: Color(hex: 0xA83A32),
-                gridLine: Color(hex: 0x17211A).opacity(0.035)
+                gridLine: Color(hex: 0x17211A).opacity(0.035),
+                bookBoardFront: Color(hex: 0xF8FBF7),
+                bookBoardSpine: Color(hex: 0xE2EAE0),
+                bookPageTop: Color(hex: 0xEEF3ED),
+                bookEdge: Color(hex: 0xBAC8B8),
+                bookShadow: Color(hex: 0x142219).opacity(0.17)
             )
         case .slateMist:
             return ArchivePalette(
+                isDark: false,
                 background: Color(hex: 0xEEF0F2),
                 surface: Color(hex: 0xF6F7F9),
                 surfaceSubtle: Color(hex: 0xE3E6EA),
@@ -105,10 +137,16 @@ enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
                 statusOk: Color(hex: 0x2E6C4D),
                 statusWarn: Color(hex: 0x9B6B24),
                 statusError: Color(hex: 0xAC3C34),
-                gridLine: Color(hex: 0x181C21).opacity(0.035)
+                gridLine: Color(hex: 0x181C21).opacity(0.035),
+                bookBoardFront: Color(hex: 0xFAFBFC),
+                bookBoardSpine: Color(hex: 0xE5E8EC),
+                bookPageTop: Color(hex: 0xF0F2F5),
+                bookEdge: Color(hex: 0xC2C8D0),
+                bookShadow: Color(hex: 0x141A22).opacity(0.17)
             )
         case .roseParchment:
             return ArchivePalette(
+                isDark: false,
                 background: Color(hex: 0xF4EEEB),
                 surface: Color(hex: 0xFAF6F4),
                 surfaceSubtle: Color(hex: 0xEAE1DC),
@@ -123,10 +161,16 @@ enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
                 statusOk: Color(hex: 0x356A4A),
                 statusWarn: Color(hex: 0x9D6924),
                 statusError: Color(hex: 0xAF3931),
-                gridLine: Color(hex: 0x261A18).opacity(0.035)
+                gridLine: Color(hex: 0x261A18).opacity(0.035),
+                bookBoardFront: Color(hex: 0xFDF9F7),
+                bookBoardSpine: Color(hex: 0xEDE2DC),
+                bookPageTop: Color(hex: 0xF6EEE9),
+                bookEdge: Color(hex: 0xCEBEB6),
+                bookShadow: Color(hex: 0x2B1A16).opacity(0.17)
             )
         case .charcoalInk:
             return ArchivePalette(
+                isDark: true,
                 background: Color(hex: 0x131312),
                 surface: Color(hex: 0x1B1B19),
                 surfaceSubtle: Color(hex: 0x242421),
@@ -141,10 +185,16 @@ enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
                 statusOk: Color(hex: 0x62B082),
                 statusWarn: Color(hex: 0xD4A24E),
                 statusError: Color(hex: 0xDF6A62),
-                gridLine: Color.white.opacity(0.03)
+                gridLine: Color.white.opacity(0.03),
+                bookBoardFront: Color(hex: 0x222220),
+                bookBoardSpine: Color(hex: 0x191917),
+                bookPageTop: Color(hex: 0x2B2B28),
+                bookEdge: Color(hex: 0x42413C),
+                bookShadow: Color.black.opacity(0.45)
             )
         case .espressoNight:
             return ArchivePalette(
+                isDark: true,
                 background: Color(hex: 0x16120F),
                 surface: Color(hex: 0x201A16),
                 surfaceSubtle: Color(hex: 0x29221D),
@@ -159,10 +209,16 @@ enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
                 statusOk: Color(hex: 0x67B385),
                 statusWarn: Color(hex: 0xD8A452),
                 statusError: Color(hex: 0xE06D64),
-                gridLine: Color.white.opacity(0.03)
+                gridLine: Color.white.opacity(0.03),
+                bookBoardFront: Color(hex: 0x27201B),
+                bookBoardSpine: Color(hex: 0x1D1713),
+                bookPageTop: Color(hex: 0x312822),
+                bookEdge: Color(hex: 0x4C3F35),
+                bookShadow: Color.black.opacity(0.48)
             )
         case .midnightPrussian:
             return ArchivePalette(
+                isDark: true,
                 background: Color(hex: 0x0E131B),
                 surface: Color(hex: 0x151C27),
                 surfaceSubtle: Color(hex: 0x1D2634),
@@ -177,13 +233,19 @@ enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
                 statusOk: Color(hex: 0x62B58A),
                 statusWarn: Color(hex: 0xD8AA57),
                 statusError: Color(hex: 0xE27068),
-                gridLine: Color.white.opacity(0.03)
+                gridLine: Color.white.opacity(0.03),
+                bookBoardFront: Color(hex: 0x1B2432),
+                bookBoardSpine: Color(hex: 0x131A25),
+                bookPageTop: Color(hex: 0x232F41),
+                bookEdge: Color(hex: 0x394B66),
+                bookShadow: Color.black.opacity(0.50)
             )
         }
     }
 }
 
 struct ArchivePalette {
+    let isDark: Bool
     let background: Color
     let surface: Color
     let surfaceSubtle: Color
@@ -199,6 +261,11 @@ struct ArchivePalette {
     let statusWarn: Color
     let statusError: Color
     let gridLine: Color
+    let bookBoardFront: Color
+    let bookBoardSpine: Color
+    let bookPageTop: Color
+    let bookEdge: Color
+    let bookShadow: Color
 }
 
 extension Color {

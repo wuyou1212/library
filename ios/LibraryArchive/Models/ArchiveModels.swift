@@ -31,6 +31,23 @@ enum CatalogViewMode: String, Codable {
     case list = "LIST"
 }
 
+enum BookSortOption: String, Codable, CaseIterable, Identifiable {
+    case recentRead = "RECENT_READ"
+    case recentAdded = "RECENT_ADDED"
+    case titleAsc = "TITLE_ASC"
+    case catalogCode = "CATALOG_CODE"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .recentRead: return "最近阅读"
+        case .recentAdded: return "最近添加"
+        case .titleAsc: return "按书名"
+        case .catalogCode: return "按编号"
+        }
+    }
+}
+
 enum ReaderPaperTheme: String, Codable, CaseIterable, Identifiable {
     case archival = "ARCHIVAL"
     case linen = "LINEN"
@@ -96,6 +113,91 @@ struct BookItem: Codable, Identifiable, Hashable {
     var lastChapterTitle: String = ""
     var totalChapters: Int = 0
     var lastReadAt: TimeInterval = 0
+    var shelfGroup: String = "未分类"
+    var addedAt: TimeInterval = 0
+
+    init(
+        id: String,
+        title: String,
+        author: String,
+        mediaType: MediaType,
+        status: String = "连载中",
+        catalogCode: String,
+        category: String = "推荐",
+        description: String = "",
+        coverUrl: String? = nil,
+        coverReferer: String? = nil,
+        sourceId: String,
+        sourceName: String,
+        bookUrl: String,
+        tocUrl: String = "",
+        latestChapter: String = "",
+        wordCount: String = "",
+        inShelf: Bool = false,
+        isLocal: Bool = false,
+        localFilePath: String? = nil,
+        lastChapterIndex: Int = 0,
+        lastChapterTitle: String = "",
+        totalChapters: Int = 0,
+        lastReadAt: TimeInterval = 0,
+        shelfGroup: String = "未分类",
+        addedAt: TimeInterval = 0
+    ) {
+        self.id = id
+        self.title = title
+        self.author = author
+        self.mediaType = mediaType
+        self.status = status
+        self.catalogCode = catalogCode
+        self.category = category
+        self.description = description
+        self.coverUrl = coverUrl
+        self.coverReferer = coverReferer
+        self.sourceId = sourceId
+        self.sourceName = sourceName
+        self.bookUrl = bookUrl
+        self.tocUrl = tocUrl
+        self.latestChapter = latestChapter
+        self.wordCount = wordCount
+        self.inShelf = inShelf
+        self.isLocal = isLocal
+        self.localFilePath = localFilePath
+        self.lastChapterIndex = lastChapterIndex
+        self.lastChapterTitle = lastChapterTitle
+        self.totalChapters = totalChapters
+        self.lastReadAt = lastReadAt
+        self.shelfGroup = shelfGroup
+        self.addedAt = addedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        self.title = (try? c.decode(String.self, forKey: .title)) ?? "未命名"
+        self.author = (try? c.decode(String.self, forKey: .author)) ?? "佚名"
+        self.mediaType = (try? c.decode(MediaType.self, forKey: .mediaType)) ?? .novel
+        self.status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? "连载中"
+        self.catalogCode = (try? c.decodeIfPresent(String.self, forKey: .catalogCode)) ?? "NV-00001"
+        self.category = (try? c.decodeIfPresent(String.self, forKey: .category)) ?? "推荐"
+        self.description = (try? c.decodeIfPresent(String.self, forKey: .description)) ?? ""
+        self.coverUrl = try? c.decodeIfPresent(String.self, forKey: .coverUrl)
+        self.coverReferer = try? c.decodeIfPresent(String.self, forKey: .coverReferer)
+        self.sourceId = (try? c.decodeIfPresent(String.self, forKey: .sourceId)) ?? ""
+        self.sourceName = (try? c.decodeIfPresent(String.self, forKey: .sourceName)) ?? ""
+        self.bookUrl = (try? c.decodeIfPresent(String.self, forKey: .bookUrl)) ?? ""
+        self.tocUrl = (try? c.decodeIfPresent(String.self, forKey: .tocUrl)) ?? ""
+        self.latestChapter = (try? c.decodeIfPresent(String.self, forKey: .latestChapter)) ?? ""
+        self.wordCount = (try? c.decodeIfPresent(String.self, forKey: .wordCount)) ?? ""
+        self.inShelf = (try? c.decodeIfPresent(Bool.self, forKey: .inShelf)) ?? false
+        self.isLocal = (try? c.decodeIfPresent(Bool.self, forKey: .isLocal)) ?? false
+        self.localFilePath = try? c.decodeIfPresent(String.self, forKey: .localFilePath)
+        self.lastChapterIndex = (try? c.decodeIfPresent(Int.self, forKey: .lastChapterIndex)) ?? 0
+        self.lastChapterTitle = (try? c.decodeIfPresent(String.self, forKey: .lastChapterTitle)) ?? ""
+        self.totalChapters = (try? c.decodeIfPresent(Int.self, forKey: .totalChapters)) ?? 0
+        self.lastReadAt = (try? c.decodeIfPresent(TimeInterval.self, forKey: .lastReadAt)) ?? 0
+        self.shelfGroup = (try? c.decodeIfPresent(String.self, forKey: .shelfGroup)) ?? "未分类"
+        self.addedAt = (try? c.decodeIfPresent(TimeInterval.self, forKey: .addedAt)) ?? self.lastReadAt
+    }
 }
 
 struct ChapterItem: Codable, Identifiable, Hashable {
@@ -276,28 +378,50 @@ struct SourceCheckResult: Codable, Hashable {
     var authUrl: String?
 }
 
-// MARK: - 影视放映室模型（苹果 CMS JSON/XML / TVBox T4 / AppYsV2 / XBPQ / B站原生 / 豆瓣热播 / M3U 直播 / 本地视频）
+// MARK: - 影视放映室模型（苹果 CMS JSON/XML / TVBox T4 / 金牌文采秒播 / AppGet·AppQi / AppYsV2 / 巴士动漫 / XBPQ / B站 / 豆瓣 / 云盘配置 / 直播）
 
 enum VideoSourceKind: String, Codable {
+    case jpysApi = "JPYS_API"
+    case appGetApi = "APP_GET_API"
     case maccmsJson = "MACCMS_JSON"
     case maccmsXml = "MACCMS_XML"
     case tvboxT4 = "TVBOX_T4"
     case appYsV2 = "APP_YS_V2"
+    case dm84Html = "DM84_HTML"
     case xbpqRule = "XBPQ_RULE"
-    case biliApi = "BILI_API"
     case doubanHot = "DOUBAN_HOT"
+    case cloudDriveConfig = "CLOUD_DRIVE_CONFIG"
+    case biliApi = "BILI_API"
     case m3uPlaylist = "M3U_PLAYLIST"
 
     var badgeLabel: String {
         switch self {
+        case .jpysApi: return "秒播"
+        case .appGetApi: return "蓝光"
         case .maccmsJson: return "CMS"
         case .maccmsXml: return "XML"
         case .tvboxT4: return "T4"
         case .appYsV2: return "APP"
-        case .xbpqRule: return "XBPQ"
-        case .biliApi: return "B站"
+        case .dm84Html: return "动漫"
+        case .xbpqRule: return "规则"
         case .doubanHot: return "豆瓣"
+        case .cloudDriveConfig: return "云盘"
+        case .biliApi: return "B站"
         case .m3uPlaylist: return "直播"
+        }
+    }
+
+    /// 展示优先级（越小越靠前，确保正经电影/剧集秒播站排在最前面，小学课堂等教育站靠后）
+    var sortPriority: Int {
+        switch self {
+        case .jpysApi: return 0
+        case .appGetApi: return 1
+        case .maccmsJson, .tvboxT4, .appYsV2: return 2
+        case .dm84Html, .xbpqRule, .maccmsXml: return 3
+        case .doubanHot: return 4
+        case .cloudDriveConfig: return 5
+        case .biliApi: return 6
+        case .m3uPlaylist: return 7
         }
     }
 

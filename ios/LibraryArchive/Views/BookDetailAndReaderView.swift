@@ -293,13 +293,24 @@ struct AltSourcePickerSheet: View {
                         Text("进度 \(vm.altSourceChecked)/\(vm.altSourceTotal) 源 · 已找到 \(vm.altSourceResults.count) 条")
                             .font(.system(size: 11.5))
                             .foregroundColor(palette.inkMuted)
+                        Text("关闭窗口后将在后台继续搜索并保留结果")
+                            .font(.system(size: 11))
+                            .foregroundColor(palette.inkMuted)
                     }
                     Spacer()
-                    Toggle("严格同名", isOn: $vm.altStrictTitleMatch)
-                        .labelsHidden()
-                    Text("严格同名")
-                        .font(.system(size: 12))
-                        .foregroundColor(palette.inkSecondary)
+                    Button {
+                        vm.altStrictTitleMatch.toggle()
+                        vm.startAltSourceSearch(for: book, forceRestart: true)
+                    } label: {
+                        Text(vm.altStrictTitleMatch ? "严格同名" : "放宽匹配")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(palette.inkPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(palette.surfaceSubtle)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -355,7 +366,7 @@ struct AltSourcePickerSheet: View {
                     if vm.isSearchingAltSources {
                         Button("停止") { vm.stopAltSourceSearch() }
                     } else {
-                        Button("重搜") { vm.startAltSourceSearch(for: book) }
+                        Button("重搜") { vm.startAltSourceSearch(for: book, forceRestart: true) }
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {

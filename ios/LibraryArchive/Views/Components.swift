@@ -21,6 +21,33 @@ final class ArchiveImageLoader: ObservableObject {
 
     private var task: Task<Void, Never>?
 
+    static func cachedImage(for urlString: String?) -> UIImage? {
+        guard let raw = urlString?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        let normalized = BookSourceEngine.normalizeUrl(raw)
+        return cache.object(forKey: NSString(string: normalized))
+    }
+
+    static func fetchImage(urlString: String?, referer: String?) async -> UIImage? {
+        guard let raw = urlString?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        let normalized = BookSourceEngine.normalizeUrl(raw)
+        let key = NSString(string: normalized)
+        if let cached = cache.object(forKey: key) { return cached }
+        guard let url = URL(string: normalized) else { return nil }
+        var req = URLRequest(url: url)
+        req.setValue(BookSourceEngine.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+        if let safeRef = BookSourceEngine.sanitizeHeaderValue(referer) {
+            req.setValue(safeRef, forHTTPHeaderField: "Referer")
+        }
+        if let (data, _) = try? await session.data(for: req),
+           let uiImg = UIImage(data: data) {
+            cache.setObject(uiImg, forKey: key)
+            return uiImg
+        }
+        return nil
+    }
+
     func load(urlString: String?, referer: String?) {
         guard let raw = urlString?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty else {

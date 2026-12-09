@@ -72,59 +72,82 @@ struct VideoCinemaView: View {
         }
     }
 
-    // MARK: - 顶栏
+    // MARK: - 顶栏（1:1 复刻 Android OK影视 / 放映室风格：左侧一键换站点胶囊 + 右侧 3 枚圆形功能键）
 
     private var headerBar: some View {
-        HStack(spacing: 10) {
-            Button { showSitePicker = true } label: {
-                HStack(spacing: 6) {
+        HStack(spacing: 8) {
+            Button {
+                sitePickerQuery = ""
+                sitePickerKindFilter = activeTab == 1 ? 2 : 0
+                showSitePicker = true
+            } label: {
+                HStack(spacing: 7) {
                     Image(systemName: "film.stack")
-                        .font(.system(size: 13))
-                    Text(vm.activeVideoSource?.name ?? "放映室")
-                        .font(.system(size: 16, weight: .bold))
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(palette.inkPrimary)
+                    Text(activeTab == 1 ? (vm.activeLiveSource?.name ?? "选择直播源") : (vm.activeVideoSource?.name ?? "选择影视站点"))
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundColor(palette.inkPrimary)
                         .lineLimit(1)
-                    if let kind = vm.activeVideoSource?.kind {
+                    Spacer(minLength: 2)
+                    if let kind = (activeTab == 1 ? vm.activeLiveSource?.kind : vm.activeVideoSource?.kind) {
                         Text(kind.badgeLabel)
                             .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            .padding(.horizontal, 5)
+                            .foregroundColor(palette.inkMuted)
+                            .padding(.horizontal, 5.5)
                             .padding(.vertical, 2)
-                            .background(palette.surfaceSubtle)
-                            .clipShape(Capsule())
+                            .background(palette.surfaceRaised)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                     }
                     Image(systemName: "chevron.down")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundColor(palette.inkMuted)
                 }
-                .foregroundColor(palette.inkPrimary)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .frame(height: 40)
+                .frame(maxWidth: .infinity)
                 .background(palette.surface)
                 .clipShape(Capsule())
                 .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.8))
             }
             .buttonStyle(.plain)
 
-            Spacer()
-
             Button(action: onOpenVideoSearch) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundColor(palette.inkPrimary)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 38, height: 38)
                     .background(palette.surface)
                     .clipShape(Circle())
                     .overlay(Circle().stroke(palette.hairline, lineWidth: 0.8))
             }
+            .buttonStyle(.plain)
 
             Button { showImportSheet = true } label: {
-                Image(systemName: "link.badge.plus")
+                Image(systemName: "link")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundColor(palette.inkPrimary)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 38, height: 38)
                     .background(palette.surface)
                     .clipShape(Circle())
                     .overlay(Circle().stroke(palette.hairline, lineWidth: 0.8))
             }
+            .buttonStyle(.plain)
+
+            Button {
+                sitePickerQuery = ""
+                sitePickerKindFilter = 0
+                showSitePicker = true
+            } label: {
+                Image(systemName: "globe")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundColor(palette.inkPrimary)
+                    .frame(width: 38, height: 38)
+                    .background(palette.surface)
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(palette.hairline, lineWidth: 0.8))
+            }
+            .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
         .padding(.top, 10)
@@ -132,16 +155,16 @@ struct VideoCinemaView: View {
     }
 
     private var segmentBar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             segmentPill("片库", index: 0)
-            segmentPill("直播 \(vm.liveVideoSources.count)", index: 1)
-            segmentPill("追番 \(vm.videoWatchlist.count)", index: 2)
-            segmentPill("本地 \(vm.localVideos.count)", index: 3)
+            segmentPill(vm.liveVideoSources.isEmpty ? "直播" : "直播 \(vm.liveVideoSources.count)", index: 1)
+            segmentPill(vm.videoWatchlist.isEmpty ? "追番" : "追番 \(vm.videoWatchlist.count)", index: 2)
+            segmentPill(vm.localVideos.isEmpty ? "本地" : "本地 \(vm.localVideos.count)", index: 3)
         }
         .padding(3)
-        .background(palette.surface)
-        .clipShape(Capsule())
-        .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.8))
+        .background(palette.surfaceSubtle)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
         .padding(.horizontal, 16)
         .padding(.bottom, 10)
     }
@@ -152,12 +175,16 @@ struct VideoCinemaView: View {
             withAnimation(.easeInOut(duration: 0.18)) { activeTab = index }
         } label: {
             Text(title)
-                .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                .foregroundColor(selected ? palette.primaryButtonFg : palette.inkSecondary)
+                .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                .foregroundColor(selected ? palette.inkPrimary : palette.inkSecondary)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 7)
-                .background(selected ? palette.primaryButtonBg : Color.clear)
-                .clipShape(Capsule())
+                .frame(height: 32)
+                .background(selected ? palette.surface : Color.clear)
+                .clipShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        .stroke(selected ? palette.hairline : Color.clear, lineWidth: 0.6)
+                )
         }
         .buttonStyle(.plain)
     }
@@ -227,7 +254,7 @@ struct VideoCinemaView: View {
                     ArchiveEmptyCard(
                         icon: "film",
                         title: "尚未配置影视片源",
-                        subtitle: "原生支持苹果 CMS JSON/XML、TVBox 多仓与单仓加密链接、T4、AppYsV2、XBPQ 网页规则站及 M3U 直播单。",
+                        subtitle: "原生支持双龙、饭太硬多仓与单仓加密链接、金牌/文采秒播、AppGet/AppQi 蓝光、巴士动漫、苹果 CMS JSON/XML、T4、XBPQ 及 M3U 直播单。",
                         actionTitle: "一键导入影视配置",
                         palette: palette
                     ) {
@@ -235,11 +262,13 @@ struct VideoCinemaView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
+                } else if vm.activeVideoSource?.kind == .cloudDriveConfig {
+                    cloudDriveConfigCenterView
                 } else {
                     if !vm.videoCategories.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
-                                ArchiveChip(title: "全部", selected: vm.activeVideoCategoryId.isEmpty, palette: palette) {
+                                ArchiveChip(title: "推荐", selected: vm.activeVideoCategoryId.isEmpty, palette: palette) {
                                     vm.selectVideoCategory("")
                                 }
                                 ForEach(vm.videoCategories) { cat in
@@ -255,30 +284,47 @@ struct VideoCinemaView: View {
                     if vm.isLoadingVideos && vm.videoFeed.isEmpty {
                         VStack(spacing: 10) {
                             ProgressView().tint(palette.inkPrimary)
-                            Text("正在拉取片单...")
+                            Text("正在从「\(vm.activeVideoSource?.name ?? "当前站点")」拉取片单...")
                                 .font(.system(size: 13))
                                 .foregroundColor(palette.inkMuted)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 60)
                     } else if let err = vm.videoError, vm.videoFeed.isEmpty {
-                        ArchiveEmptyCard(
-                            icon: "exclamationmark.triangle",
-                            title: "当前站点未能拉取片单",
-                            subtitle: err,
-                            actionTitle: "重试",
-                            palette: palette
-                        ) {
-                            vm.loadVideoFeed(reset: true)
+                        VStack(spacing: 12) {
+                            ArchiveEmptyCard(
+                                icon: "exclamationmark.triangle",
+                                title: "当前站点暂时未能拉取片单",
+                                subtitle: err,
+                                actionTitle: "重试",
+                                palette: palette
+                            ) {
+                                vm.loadVideoFeed(reset: true)
+                            }
+                            Button {
+                                sitePickerQuery = ""
+                                sitePickerKindFilter = 1
+                                showSitePicker = true
+                            } label: {
+                                Text("切换其他可用站点")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundColor(palette.inkPrimary)
+                                    .padding(.horizontal, 18)
+                                    .padding(.vertical, 9)
+                                    .background(palette.surface)
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.8))
+                            }
+                            .buttonStyle(.plain)
                         }
                         .padding(.horizontal, 16)
                     } else {
                         let cols = [
-                            GridItem(.flexible(), spacing: 12),
-                            GridItem(.flexible(), spacing: 12),
-                            GridItem(.flexible(), spacing: 12)
+                            GridItem(.flexible(), spacing: 10),
+                            GridItem(.flexible(), spacing: 10),
+                            GridItem(.flexible(), spacing: 10)
                         ]
-                        LazyVGrid(columns: cols, spacing: 16) {
+                        LazyVGrid(columns: cols, spacing: 14) {
                             ForEach(vm.videoFeed) { item in
                                 videoGridCard(item)
                             }
@@ -307,38 +353,187 @@ struct VideoCinemaView: View {
         .refreshable { vm.loadVideoFeed(reset: true) }
     }
 
+    // MARK: - 我的云盘｜网盘配置中心（1:1 复刻 Android 圆形图标配置网格）
+
+    private var cloudDriveConfigCenterView: some View {
+        let _ = vm.cloudCookieRevision
+        let quarkOk = vm.hasCloudDriveCookie(domainKeyword: "quark.cn")
+        let ucOk = vm.hasCloudDriveCookie(domainKeyword: "uc.cn")
+        let aliOk = vm.hasCloudDriveCookie(domainKeyword: "alipan.com") || vm.hasCloudDriveCookie(domainKeyword: "aliyundrive.com")
+        let pan115Ok = vm.hasCloudDriveCookie(domainKeyword: "115.com")
+
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("网盘登录与凭证配置")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(palette.inkPrimary)
+                Text("点击下方圆形网盘入口将唤起内置浏览器登录，完成后自动同步 Cookie 供网盘资源使用；也可点击左上角直接切换「金牌/文采秒播」或「王子/茉莉蓝光 APP」免登录看正经影视。")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(palette.inkMuted)
+                    .lineSpacing(3)
+            }
+            .padding(.horizontal, 16)
+
+            let cols = [
+                GridItem(.flexible(), spacing: 12),
+                GridItem(.flexible(), spacing: 12),
+                GridItem(.flexible(), spacing: 12)
+            ]
+            LazyVGrid(columns: cols, spacing: 14) {
+                cloudDriveActionTile(
+                    icon: "cloud.fill",
+                    title: "夸克网盘",
+                    subtitle: quarkOk ? "已登录" : "点击登录",
+                    accentColor: Color(hex: 0x2F6FE4),
+                    isConnected: quarkOk
+                ) {
+                    vm.openWebAuth(title: "夸克网盘登录", url: "https://pan.quark.cn/")
+                }
+                cloudDriveActionTile(
+                    icon: "externaldrive.connected.to.line.below.fill",
+                    title: "UC 网盘",
+                    subtitle: ucOk ? "已登录" : "点击登录",
+                    accentColor: Color(hex: 0xE57A1F),
+                    isConnected: ucOk
+                ) {
+                    vm.openWebAuth(title: "UC 网盘登录", url: "https://drive.uc.cn/")
+                }
+                cloudDriveActionTile(
+                    icon: "tray.full.fill",
+                    title: "阿里云盘",
+                    subtitle: aliOk ? "已登录" : "点击登录",
+                    accentColor: Color(hex: 0x5B5CE6),
+                    isConnected: aliOk
+                ) {
+                    vm.openWebAuth(title: "阿里云盘登录", url: "https://www.alipan.com/")
+                }
+                cloudDriveActionTile(
+                    icon: "server.rack",
+                    title: "115 网盘",
+                    subtitle: pan115Ok ? "已登录" : "点击登录",
+                    accentColor: Color(hex: 0x1E8F6B),
+                    isConnected: pan115Ok
+                ) {
+                    vm.openWebAuth(title: "115 网盘登录", url: "https://115.com/")
+                }
+                cloudDriveActionTile(
+                    icon: "arrow.triangle.2.circlepath",
+                    title: "刷新状态",
+                    subtitle: "检测凭证",
+                    accentColor: palette.inkSecondary,
+                    isConnected: false
+                ) {
+                    vm.refreshCloudCookieRevision()
+                    vm.showToast("已刷新本地网盘 Cookie 登录状态")
+                }
+                cloudDriveActionTile(
+                    icon: "trash.circle.fill",
+                    title: "清除凭证",
+                    subtitle: "重置网盘",
+                    accentColor: palette.statusError,
+                    isConnected: false
+                ) {
+                    vm.clearCloudDriveCookies()
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .padding(.top, 4)
+    }
+
+    private func cloudDriveActionTile(
+        icon: String,
+        title: String,
+        subtitle: String,
+        accentColor: Color,
+        isConnected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: icon)
+                        .font(.system(size: 24, weight: .medium))
+                        .foregroundColor(.white)
+                        .frame(width: 58, height: 58)
+                        .background(accentColor)
+                        .clipShape(Circle())
+                    if isConnected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundColor(palette.statusOk)
+                            .background(Circle().fill(palette.surface).frame(width: 15, height: 15))
+                            .offset(x: 2, y: -2)
+                    }
+                }
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(palette.inkPrimary)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.system(size: 10.5))
+                    .foregroundColor(isConnected ? palette.statusOk : palette.inkMuted)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .background(palette.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 高密度 2:3 电影海报卡片（1:1 复刻 Android：左上年份角标 + 底部更新状态角标 + 单行清爽片名）
     private func videoGridCard(_ item: VideoItem) -> some View {
         Button { selectedVideo = item } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                ZStack(alignment: .bottomTrailing) {
+            VStack(alignment: .leading, spacing: 5) {
+                ZStack {
                     ArchiveCoverView(
                         urlString: item.posterUrl,
                         referer: nil,
                         title: item.title,
                         code: item.catalogCode,
                         badge: "VD",
-                        palette: palette
+                        palette: palette,
+                        aspectRatio: 2.0 / 3.0,
+                        cornerRadius: 9
                     )
-                    if !item.status.isEmpty {
-                        Text(item.status)
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundColor(.white)
-                            .lineLimit(1)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(Color.black.opacity(0.65))
-                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                            .padding(5)
+
+                    VStack {
+                        HStack {
+                            if !item.year.isEmpty && item.year != "0" {
+                                Text(item.year)
+                                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(Color.black.opacity(0.60))
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
+                            Spacer()
+                        }
+                        Spacer()
+                        if !item.status.isEmpty {
+                            HStack {
+                                Spacer()
+                                Text(item.status)
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(Color.black.opacity(0.68))
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
+                        }
                     }
+                    .padding(5)
                 }
+
                 Text(item.title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundColor(palette.inkPrimary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                Text(item.year.isEmpty ? item.sourceName : "\(item.year) · \(item.sourceName)")
-                    .font(.system(size: 10.5))
-                    .foregroundColor(palette.inkMuted)
                     .lineLimit(1)
             }
         }
@@ -648,10 +843,27 @@ struct VideoCinemaView: View {
     private var importVideoSheet: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
-                Text("粘贴影视配置链接或完整 JSON / M3U 内容")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(palette.inkPrimary)
-                Text("支持苹果 CMS JSON/XML、TVBox 多仓与单仓加密链接、T4、AppYsV2、XBPQ 规则站及 M3U 直播单。")
+                HStack {
+                    Text("粘贴影视配置链接或完整 JSON / M3U 内容")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(palette.inkPrimary)
+                    Spacer()
+                    Button {
+                        if let paste = UIPasteboard.general.string, !paste.isEmpty {
+                            importInput = paste
+                        }
+                    } label: {
+                        Label("粘贴剪贴板", systemImage: "doc.on.clipboard")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(palette.inkPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(palette.surfaceSubtle)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Text("原生支持双龙、饭太硬多仓与单仓加密链接、金牌/文采秒播、AppGet/AppQi 蓝光、巴士动漫、苹果 CMS JSON/XML、T4、XBPQ 规则站及 M3U 直播单。")
                     .font(.system(size: 12))
                     .foregroundColor(palette.inkMuted)
 

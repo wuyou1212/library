@@ -111,6 +111,7 @@ struct MainTabView: View {
         }
         .sheet(item: $vm.activeWebAuth) { ctx in
             WebAuthSheetView(context: ctx, palette: palette) {
+                vm.refreshCloudCookieRevision()
                 if let sourceUrl = ctx.sourceUrlForRetry {
                     vm.checkSourceByUrl(sourceUrl)
                 }

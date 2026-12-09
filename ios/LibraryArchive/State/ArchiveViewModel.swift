@@ -9,6 +9,7 @@ struct DiscoverChannelState {
     var categories: [ExploreCategory] = []
     var activeCategoryTitle: String = ""
     var books: [BookItem] = []
+    var selectedIndex: Int = 0
     var isLoading: Bool = false
     var error: String? = nil
     var page: Int = 1
@@ -74,6 +75,12 @@ final class ArchiveViewModel: ObservableObject {
     @Published var shelfBooks: [BookItem] = []
     @Published var localBooks: [BookItem] = []
     @Published var historyBooks: [BookItem] = []
+    @Published var shelfGroup: String = "全部藏书"
+    @Published var shelfMediaFilter: MediaFilter = .all
+    @Published var shelfSortOption: BookSortOption = .recentRead
+    @Published var shelfSelectedIndex: Int = 0
+    @Published var shelfViewMode: CatalogViewMode = .grid
+    @Published var cloudCookieRevision: Int = 0
 
     // MARK: - 文库搜索 & 全网换源
     @Published var bookSearchQuery: String = ""
@@ -153,17 +160,19 @@ final class ArchiveViewModel: ObservableObject {
         self.shelfBooks = store.loadShelfBooks()
         self.localBooks = store.loadLocalBooks()
         self.historyBooks = store.loadHistoryBooks()
-        self.videoSources = store.loadVideoSources()
+        self.videoSources = Self.sortVideoSources(store.loadVideoSources())
         self.videoWatchlist = store.loadVideoWatchlist()
         self.videoHistory = store.loadVideoHistory()
         self.localVideos = store.loadLocalVideos()
 
-        // 恢复上次选择的影视点播站点与直播站点
+        // 恢复上次选择的影视点播站点与直播站点（优先正经影视点播源）
         if !loadedSettings.lastVideoSourceId.isEmpty,
            videoSources.contains(where: { $0.id == loadedSettings.lastVideoSourceId && $0.enabled && !$0.kind.isLive }) {
             self.activeVideoSourceId = loadedSettings.lastVideoSourceId
-        } else if let firstVod = videoSources.first(where: { $0.enabled && !$0.kind.isLive }) {
+        } else if let firstVod = videoSources.first(where: { $0.enabled && !$0.kind.isLive && $0.kind != .cloudDriveConfig }) {
             self.activeVideoSourceId = firstVod.id
+        } else if let firstAny = videoSources.first(where: { $0.enabled && !$0.kind.isLive }) {
+            self.activeVideoSourceId = firstAny.id
         } else if let firstAny = videoSources.first(where: { $0.enabled }) {
             self.activeVideoSourceId = firstAny.id
         }
@@ -201,9 +210,27 @@ final class ArchiveViewModel: ObservableObject {
         store.saveSettings(settings)
     }
 
+    func toggleQuickDarkTheme() {
+        let next: ArchiveThemePreset = settings.themePreset.isDark ? .paperMono : .charcoalInk
+        updateThemePreset(next)
+    }
+
+    func updateSearchConcurrency(_ count: Int) {
+        settings.searchConcurrency = max(4, min(24, count))
+        store.saveSettings(settings)
+    }
+
     func toggleShelfGridLines() {
         settings.showShelfGridLines.toggle()
         store.saveSettings(settings)
+    }
+
+    func selectDiscoverIndex(_ index: Int, for media: MediaType? = nil) {
+        let ch = media ?? discoverChannel
+        updateChannelState(ch) { state in
+            let maxIdx = max(0, state.books.count - 1)
+            state.selectedIndex = max(0, min(maxIdx, index))
+        }
     }
 
     func updateReaderPaperTheme(_ theme: ReaderPaperTheme) {
@@ -276,6 +303,7 @@ final class ArchiveViewModel: ObservableObject {
             state.categories = cats
             state.activeCategoryTitle = targetCat?.title ?? ""
             state.books = []
+            state.selectedIndex = 0
             state.error = nil
             state.page = 1
             state.hasMore = false
@@ -350,6 +378,7 @@ final class ArchiveViewModel: ObservableObject {
                 self.updateChannelState(media) { state in
                     if page == 1 {
                         state.books = enriched
+                        state.selectedIndex = 0
                     } else {
                         let existing = Set(state.books.map(\.id))
                         state.books.append(contentsOf: enriched.filter { !existing.contains($0.id) })
@@ -654,7 +683,9 @@ final class ArchiveViewModel: ObservableObject {
             showToast("已移出书架")
         } else {
             updated.inShelf = true
-            updated.lastReadAt = Date().timeIntervalSince1970
+            let now = Date().timeIntervalSince1970
+            updated.addedAt = now
+            updated.lastReadAt = now
             shelfBooks.insert(updated, at: 0)
             showToast("已加入书架")
         }
@@ -834,7 +865,10 @@ final class ArchiveViewModel: ObservableObject {
 
     // MARK: - 全网并发换源
 
-    func startAltSourceSearch(for book: BookItem) {
+    func startAltSourceSearch(for book: BookItem, forceRestart: Bool = false) {
+        if !forceRestart && altSourceBook?.id == book.id && (isSearchingAltSources || !altSourceResults.isEmpty) {
+            return
+        }
         altSearchTask?.cancel()
         altSourceBook = book
         altSourceResults = []
@@ -852,7 +886,7 @@ final class ArchiveViewModel: ObservableObject {
 
         altSearchTask = Task { [weak self] in
             guard let self else { return }
-            let maxConcurrent = 10
+            let maxConcurrent = max(6, min(18, self.settings.searchConcurrency))
             await withTaskGroup(of: [BookItem].self) { group in
                 var idx = 0
                 while idx < min(maxConcurrent, targets.count) {
@@ -1054,7 +1088,47 @@ final class ArchiveViewModel: ObservableObject {
         showToast("已清空阅读浏览记录")
     }
 
-    // MARK: - 影视放映室（点播片库 + 独立直播频道）
+    // MARK: - 影视放映室（点播片库 + 独立直播频道 + 云盘配置）
+
+    static func videoSourceRank(_ src: VideoSource) -> (Int, Int, String) {
+        let lowPenaltyKeywords = ["课堂", "小学", "初中", "高中", "少儿", "教育", "启蒙", "儿歌", "相声", "戏曲", "曲艺", "健身", "球星", "戏曲", "MV"]
+        let isSecondary = lowPenaltyKeywords.contains { src.name.localizedCaseInsensitiveContains($0) } ? 1 : 0
+        return (src.kind.sortPriority, isSecondary, src.name)
+    }
+
+    static func sortVideoSources(_ list: [VideoSource]) -> [VideoSource] {
+        list.sorted { a, b in
+            let ra = videoSourceRank(a)
+            let rb = videoSourceRank(b)
+            if ra.0 != rb.0 { return ra.0 < rb.0 }
+            if ra.1 != rb.1 { return ra.1 < rb.1 }
+            return ra.2.localizedCompare(rb.2) == .orderedAscending
+        }
+    }
+
+    func hasCloudDriveCookie(domainKeyword: String) -> Bool {
+        let cookies = HTTPCookieStorage.shared.cookies ?? []
+        return cookies.contains { c in
+            c.domain.localizedCaseInsensitiveContains(domainKeyword) && !c.value.isEmpty
+        }
+    }
+
+    func clearCloudDriveCookies() {
+        let domains = ["quark.cn", "uc.cn", "alipan.com", "aliyundrive.com", "115.com", "baidu.com"]
+        if let cookies = HTTPCookieStorage.shared.cookies {
+            for c in cookies {
+                if domains.contains(where: { c.domain.localizedCaseInsensitiveContains($0) }) {
+                    HTTPCookieStorage.shared.deleteCookie(c)
+                }
+            }
+        }
+        cloudCookieRevision += 1
+        showToast("已清除所有网盘登录态 Cookie")
+    }
+
+    func refreshCloudCookieRevision() {
+        cloudCookieRevision += 1
+    }
 
     var vodVideoSources: [VideoSource] { videoSources.filter { !$0.kind.isLive } }
     var liveVideoSources: [VideoSource] { videoSources.filter { $0.kind.isLive } }
@@ -1087,21 +1161,19 @@ final class ArchiveViewModel: ObservableObject {
             }
             var map = Dictionary(uniqueKeysWithValues: videoSources.map { ($0.id, $0) })
             for s in summary.sources { map[s.id] = s }
-            videoSources = Array(map.values).sorted {
-                if $0.kind.isLive != $1.kind.isLive { return !$0.kind.isLive && $1.kind.isLive }
-                if $0.kind == .doubanHot && $1.kind != .doubanHot { return true }
-                return $0.name.localizedCompare($1.name) == .orderedAscending
-            }
+            videoSources = Self.sortVideoSources(Array(map.values))
             store.saveVideoSources(videoSources)
 
-            // 优先切换到刚导入的可用点播源（如 B站 / XBPQ / CMS / 豆瓣），以及第一个可用直播源
-            if let preferredVod = summary.sources.first(where: { !$0.kind.isLive && $0.kind != .doubanHot })
-                ?? summary.sources.first(where: { !$0.kind.isLive }) {
+            // 优先切换到刚导入的最高优先级正经电影/剧集点播源（如 金牌/文采秒播、王子/茉莉蓝光 APP、CMS、巴士动漫）
+            let sortedImported = Self.sortVideoSources(summary.sources)
+            if let preferredVod = sortedImported.first(where: { !$0.kind.isLive && $0.kind != .cloudDriveConfig && $0.kind != .doubanHot })
+                ?? sortedImported.first(where: { !$0.kind.isLive && $0.kind != .cloudDriveConfig })
+                ?? sortedImported.first(where: { !$0.kind.isLive }) {
                 selectVideoSource(preferredVod)
-            } else if activeVideoSourceId.isEmpty, let firstAny = summary.sources.first {
+            } else if activeVideoSourceId.isEmpty, let firstAny = sortedImported.first {
                 selectVideoSource(firstAny)
             }
-            if let firstLive = summary.sources.first(where: { $0.kind.isLive }) {
+            if let firstLive = sortedImported.first(where: { $0.kind.isLive }) {
                 selectLiveSource(firstLive)
             }
 
@@ -1216,6 +1288,14 @@ final class ArchiveViewModel: ObservableObject {
             videoFeed = []
             return
         }
+        if source.kind == .cloudDriveConfig {
+            videoCategories = []
+            videoFeed = []
+            videoError = nil
+            isLoadingVideos = false
+            videoHasMore = false
+            return
+        }
         let nextPage = reset ? 1 : (videoPage + 1)
         isLoadingVideos = true
         videoError = nil
@@ -1263,9 +1343,11 @@ final class ArchiveViewModel: ObservableObject {
         store.saveSettings(settings)
 
         videoSearchTask?.cancel()
-        let targets = videoSources.filter { $0.enabled }
+        let targets = Self.sortVideoSources(videoSources.filter {
+            $0.enabled && !$0.kind.isLive && $0.kind != .cloudDriveConfig && $0.kind != .doubanHot
+        })
         guard !targets.isEmpty else {
-            showToast("请先导入影视片源")
+            showToast("请先导入支持搜索的影视点播片源")
             return
         }
         videoSearchResults = []

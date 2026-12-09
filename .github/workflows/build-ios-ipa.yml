@@ -1,0 +1,74 @@
+name: Build iOS IPA (图书馆)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/build-ios-ipa.yml'
+
+jobs:
+  build-ios-ipa:
+    name: Build Unsigned iOS IPA on macOS
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode & Swift version
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project from ios/project.yml
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Resolve Swift Package dependencies (SwiftSoup)
+        working-directory: ios
+        run: xcodebuild -resolvePackageDependencies -project LibraryArchive.xcodeproj -scheme LibraryArchive
+
+      - name: Build iOS Release App (No Code Signing for TrollStore / Sideload)
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project LibraryArchive.xcodeproj \
+            -scheme LibraryArchive \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            build
+
+      - name: Package Payload into unsigned .ipa
+        working-directory: ios
+        run: |
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          echo "Found app bundle: $APP_PATH"
+          if [ -z "$APP_PATH" ]; then
+            echo "ERROR: .app bundle not found!"
+            exit 1
+          fi
+          rm -rf ipa_staging
+          mkdir -p ipa_staging/Payload
+          cp -R "$APP_PATH" ipa_staging/Payload/
+          cd ipa_staging
+          zip -qry "../图书馆-iOS-v1.0.0.ipa" Payload
+          cd ..
+          ls -lh "图书馆-iOS-v1.0.0.ipa"
+          shasum -a 256 "图书馆-iOS-v1.0.0.ipa"
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LibraryArchive-iOS-v1.0.0-IPA
+          path: ios/图书馆-iOS-v1.0.0.ipa
+          retention-days: 90

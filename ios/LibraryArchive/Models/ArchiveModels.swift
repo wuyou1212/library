@@ -394,7 +394,7 @@ struct CuratedBookSubscription: Identifiable, Hashable {
             mediaScope: "小说",
             description: "汇聚 YCK 源仓库主流高可用小说源并定期去重校验，内置 jsDelivr 加速镜像。",
             url: "https://cdn.jsdelivr.net/gh/liufuyou/read@main/sources/yck-novel.json",
-            mirrorUrl: "https://ghfast.top/https://raw.githubusercontent.com/liufuyou/read/main/sources/yck-novel.json",
+            mirrorUrl: "https://gh-proxy.com/https://raw.githubusercontent.com/liufuyou/read/main/sources/yck-novel.json",
             directJson: true,
             estimatedCount: "约 300+ 校验源"
         ),
@@ -406,7 +406,7 @@ struct CuratedBookSubscription: Identifiable, Hashable {
             mediaScope: "小说",
             description: "整理自 Yiove 高质量聚合书源仓库，分类清晰，覆盖网文、出版与轻小说。",
             url: "https://cdn.jsdelivr.net/gh/liufuyou/read@main/sources/yiove-novel.json",
-            mirrorUrl: "https://ghfast.top/https://raw.githubusercontent.com/liufuyou/read/main/sources/yiove-novel.json",
+            mirrorUrl: "https://gh-proxy.com/https://raw.githubusercontent.com/liufuyou/read/main/sources/yiove-novel.json",
             directJson: true,
             estimatedCount: "约 200+ 校验源"
         ),
@@ -418,7 +418,7 @@ struct CuratedBookSubscription: Identifiable, Hashable {
             mediaScope: "小说 / 轻小说",
             description: "国内老牌大型 Legado 书源仓库的精选校验版 good.json，收录面广。",
             url: "https://fastly.jsdelivr.net/gh/shidahuilang/shuyuan@shuyuan/good.json",
-            mirrorUrl: "https://ghfast.top/https://raw.githubusercontent.com/shidahuilang/shuyuan/shuyuan/good.json",
+            mirrorUrl: "https://gh-proxy.com/https://raw.githubusercontent.com/shidahuilang/shuyuan/shuyuan/good.json",
             directJson: true,
             estimatedCount: "约 500+ 综合源"
         ),
@@ -430,7 +430,7 @@ struct CuratedBookSubscription: Identifiable, Hashable {
             mediaScope: "轻小说 / 漫画",
             description: "专注轻小说（如哔哩轻小说等）与衍生漫画源深度维护，含加速直链。",
             url: "https://fastly.jsdelivr.net/gh/jiwangyihao/source-j-legado@main/bilinovel.json",
-            mirrorUrl: "https://ghfast.top/https://raw.githubusercontent.com/jiwangyihao/source-j-legado/main/bilinovel.json",
+            mirrorUrl: "https://gh-proxy.com/https://raw.githubusercontent.com/jiwangyihao/source-j-legado/main/bilinovel.json",
             directJson: true,
             estimatedCount: "专项维护源"
         ),
@@ -442,7 +442,7 @@ struct CuratedBookSubscription: Identifiable, Hashable {
             mediaScope: "小说 / 漫画",
             description: "开源社区自选归档合集，同时收录精选小说源与多站点漫画图源。",
             url: "https://fastly.jsdelivr.net/gh/entr0pia/MyLegadoSource@master/bookSource.json",
-            mirrorUrl: "https://ghfast.top/https://raw.githubusercontent.com/entr0pia/MyLegadoSource/master/bookSource.json",
+            mirrorUrl: "https://gh-proxy.com/https://raw.githubusercontent.com/entr0pia/MyLegadoSource/master/bookSource.json",
             directJson: true,
             estimatedCount: "综合 + 漫画源"
         ),
@@ -454,7 +454,7 @@ struct CuratedBookSubscription: Identifiable, Hashable {
             mediaScope: "轻小说 / 漫画",
             description: "适配轻之国度新接口的 Legado 规则源，同时支持轻小说与漫画条目。",
             url: "https://fastly.jsdelivr.net/gh/fusn126/lk-book-source@master/lk-new-api.json",
-            mirrorUrl: "https://ghfast.top/https://raw.githubusercontent.com/fusn126/lk-book-source/master/lk-new-api.json",
+            mirrorUrl: "https://gh-proxy.com/https://raw.githubusercontent.com/fusn126/lk-book-source/master/lk-new-api.json",
             directJson: true,
             estimatedCount: "专项 API 源"
         ),

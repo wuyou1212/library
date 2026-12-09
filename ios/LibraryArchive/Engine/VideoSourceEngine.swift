@@ -1216,7 +1216,7 @@ final class VideoSourceEngine {
             if parts.count == 2 {
                 let repo = parts[0]
                 let rest = parts[1]
-                list.append("https://ghfast.top/https://raw.githubusercontent.com/\(repo)/\(rest)")
+                list.append("https://gh-proxy.com/https://raw.githubusercontent.com/\(repo)/\(rest)")
                 list.append("https://raw.githubusercontent.com/\(repo)/\(rest)")
             }
         }

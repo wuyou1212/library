@@ -310,7 +310,7 @@ struct ProfileView: View {
     @State private var isCheckingUpdate = false
     @State private var updateService = AppUpdateService()
     @State private var detectedRelease: IOSReleaseInfo? = nil
-    @State private var useChinaMirror = true
+    @State private var useChinaMirror = false
 
     private var palette: ArchivePalette { vm.palette }
 
@@ -524,6 +524,7 @@ struct ProfileView: View {
         .sheet(item: $detectedRelease) { info in
             IOSUpdateSheetView(
                 info: info,
+                service: updateService,
                 useChinaMirror: $useChinaMirror,
                 palette: palette,
                 onToast: { vm.showToast($0) }
@@ -883,14 +884,20 @@ struct BrowseHistoryView: View {
     }
 }
 
-// MARK: - iOS 软件更新详情弹窗（支持国内加速、TrollStore 巨魔、SideStore/AltStore 与免登裸下 .ipa）
+// MARK: - iOS 软件更新弹窗（应用内流式下载 .ipa + 一键导出存文件/签名工具 + 巨魔/SideStore 直装）
 
 struct IOSUpdateSheetView: View {
     let info: IOSReleaseInfo
+    let service: AppUpdateService
     @Binding var useChinaMirror: Bool
     let palette: ArchivePalette
     let onToast: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+
+    @State private var isDownloading = false
+    @State private var downloadProgress: Double = 0
+    @State private var statusText: String = ""
+    @State private var downloadedIpaUrl: URL? = nil
 
     private var activeUrl: String {
         info.downloadUrl(useChinaMirror: useChinaMirror)
@@ -932,39 +939,54 @@ struct IOSUpdateSheetView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
 
-                    Toggle(isOn: $useChinaMirror) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("启用国内加速通道")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundColor(palette.inkPrimary)
-                            Text("国内无代理环境建议保持开启，直下免解压 .ipa")
-                                .font(.system(size: 11.5))
-                                .foregroundColor(palette.inkMuted)
+                    // 应用内下载进度状态卡片
+                    if isDownloading || !statusText.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ProgressView(value: downloadProgress, total: 1.0)
+                                .tint(palette.inkPrimary)
+                            Text(statusText)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundColor(palette.inkSecondary)
                         }
+                        .padding(12)
+                        .background(palette.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
                     }
-                    .tint(palette.primaryButtonBg)
-                    .padding(12)
-                    .background(palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
 
                     VStack(spacing: 10) {
-                        Button {
-                            AppUpdateService.openInBrowser(activeUrl)
-                        } label: {
-                            Label("直接下载新版 .ipa（免登录免解压）", systemImage: "arrow.down.circle.fill")
-                                .font(.system(size: 14.5, weight: .semibold))
+                        if let localIpa = downloadedIpaUrl {
+                            ShareLink(item: localIpa) {
+                                Label("保存新版 .ipa 到「文件」或发送给签名工具", systemImage: "square.and.arrow.up.fill")
+                                    .font(.system(size: 14.5, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 13)
+                                    .background(palette.statusOk)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                        } else {
+                            Button {
+                                startInAppDownload()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    if isDownloading { ProgressView().tint(palette.primaryButtonFg) }
+                                    Label(isDownloading ? "正在应用内下载 .ipa..." : "应用内直接下载新版 .ipa（免跳转防拦截）", systemImage: "arrow.down.circle.fill")
+                                        .font(.system(size: 14, weight: .semibold))
+                                }
                                 .foregroundColor(palette.primaryButtonFg)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 13)
                                 .background(palette.primaryButtonBg)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .disabled(isDownloading)
                         }
 
                         HStack(spacing: 10) {
                             Button {
                                 if !AppUpdateService.openInstallerScheme(schemePrefix: "apple-magnifier://install?url=", ipaUrl: activeUrl) {
-                                    onToast("当前设备未检测到 TrollStore 巨魔商店，请使用直接下载")
+                                    onToast("当前设备未检测到 TrollStore 巨魔商店，请使用上方应用内下载")
                                 }
                             } label: {
                                 Label("巨魔直装", systemImage: "wand.and.stars")
@@ -981,7 +1003,7 @@ struct IOSUpdateSheetView: View {
                                 let ok = AppUpdateService.openInstallerScheme(schemePrefix: "sidestore://install?url=", ipaUrl: activeUrl)
                                     || AppUpdateService.openInstallerScheme(schemePrefix: "altstore://install?url=", ipaUrl: activeUrl)
                                 if !ok {
-                                    onToast("未检测到 SideStore / AltStore，请使用直接下载")
+                                    onToast("未检测到 SideStore / AltStore，请使用上方应用内下载")
                                 }
                             } label: {
                                 Label("SideStore 直装", systemImage: "arrow.clockwise.circle")
@@ -995,19 +1017,49 @@ struct IOSUpdateSheetView: View {
                             }
                         }
 
-                        Button {
-                            UIPasteboard.general.string = activeUrl
-                            onToast("已复制新版 .ipa 直链，可直接发给朋友或粘贴到轻松签")
-                        } label: {
-                            Label("复制 .ipa 直链（用于轻松签 / 转发给朋友）", systemImage: "doc.on.doc")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundColor(palette.inkSecondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(palette.surfaceSubtle)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        HStack(spacing: 10) {
+                            Button {
+                                AppUpdateService.openInBrowser(info.rawDownloadUrl)
+                            } label: {
+                                Label("Safari 官方直链", systemImage: "safari")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundColor(palette.inkSecondary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(palette.surfaceSubtle)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+
+                            Button {
+                                UIPasteboard.general.string = info.rawDownloadUrl
+                                onToast("已复制 GitHub 官方 .ipa 直链")
+                            } label: {
+                                Label("复制官方直链", systemImage: "doc.on.doc")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundColor(palette.inkSecondary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(palette.surfaceSubtle)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
                         }
                     }
+
+                    Toggle(isOn: $useChinaMirror) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("应用内下载优先使用国内镜像")
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundColor(palette.inkPrimary)
+                            Text("默认官方直连并在失败时自动切镜像，无代理地区可主动开启")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(palette.inkMuted)
+                        }
+                    }
+                    .tint(palette.primaryButtonBg)
+                    .padding(12)
+                    .background(palette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
 
                     Text("提示：覆盖安装不会清除你的书架、书源、片源与阅读记录。")
                         .font(.system(size: 11.5))
@@ -1021,6 +1073,41 @@ struct IOSUpdateSheetView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func startInAppDownload() {
+        isDownloading = true
+        downloadProgress = 0
+        statusText = "正在连接更新通道下载新版 .ipa..."
+        Task {
+            do {
+                let localUrl = try await service.downloadIpaInApp(info: info, preferMirrorFirst: useChinaMirror) { done, total in
+                    let mbDone = Double(done) / (1024.0 * 1024.0)
+                    let pct = total > 0 ? min(1.0, Double(done) / Double(total)) : 0
+                    Task { @MainActor in
+                        self.downloadProgress = pct
+                        if total > 0 {
+                            let mbTot = Double(total) / (1024.0 * 1024.0)
+                            self.statusText = String(format: "已下载 %.2f / %.2f MB (%d%%)", mbDone, mbTot, Int(pct * 100))
+                        } else {
+                            self.statusText = String(format: "已下载 %.2f MB...", mbDone)
+                        }
+                    }
+                }
+                await MainActor.run {
+                    self.isDownloading = false
+                    self.downloadProgress = 1.0
+                    self.downloadedIpaUrl = localUrl
+                    self.statusText = "下载完成（已校验有效 IPA）！点上方绿色按钮即可存入「文件」或发送给 SideStore / 轻松签 / 巨魔。"
+                }
+            } catch {
+                await MainActor.run {
+                    self.isDownloading = false
+                    self.statusText = "下载失败：\(error.localizedDescription)"
+                    onToast("应用内下载失败，可尝试切换国内镜像或官方直链")
                 }
             }
         }

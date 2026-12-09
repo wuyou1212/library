@@ -13,12 +13,23 @@ struct IOSReleaseInfo: Identifiable {
     let currentVersionName: String
     let currentBuildNumber: Int
 
-    /// 返回适配国内直连或 GitHub 官方的最终下载链接
+    /// 返回官方直连或干净备用镜像链接（彻底移除会被 Safari 标红的域名）
     func downloadUrl(useChinaMirror: Bool) -> String {
         if useChinaMirror && rawDownloadUrl.hasPrefix("https://github.com/") {
-            return "https://ghfast.top/\(rawDownloadUrl)"
+            return "https://gh-proxy.com/\(rawDownloadUrl)"
         }
         return rawDownloadUrl
+    }
+
+    var candidateDownloadUrls: [String] {
+        if rawDownloadUrl.hasPrefix("https://github.com/") {
+            return [
+                rawDownloadUrl,
+                "https://gh-proxy.com/\(rawDownloadUrl)",
+                "https://gh-proxy.org/\(rawDownloadUrl)"
+            ]
+        }
+        return [rawDownloadUrl]
     }
 
     var formattedSize: String {
@@ -27,35 +38,33 @@ struct IOSReleaseInfo: Identifiable {
     }
 }
 
-/// iOS 应用内查更与多通道一键更新服务：
-/// - 自动多线路探测 `wuyou1212/library` 云端发布的 `update_manifest.json` 与 GitHub Releases API；
-/// - 内置国内镜像（ghfast.top / gh-proxy.com）与 GitHub 官方自动回退；
-/// - 支持唤起 TrollStore 巨魔直装、SideStore / AltStore 一键覆盖更新、或直接免登录下载裸 `.ipa`。
+/// iOS 应用内查更与原生流式下载更新服务（v1.2.1）：
+/// - 优先 GitHub 官方直连，无代理时自动无缝回退至干净镜像 (`gh-proxy.com` / `gh-proxy.org`)；
+/// - 支持在 App 内直接流式下载 `.ipa`（带实时进度 + ZIP/IPA 文件头校验），下完一键存「文件」或发送给签名工具，彻底绕开 Safari 红屏拦截。
 final class AppUpdateService {
     static let githubRepo = "wuyou1212/library"
     static let releasePageUrl = "https://github.com/\(githubRepo)/releases/latest"
-    static let altStoreSourceUrl = "https://raw.githubusercontent.com/\(githubRepo)/main/ios/altstore_source.json"
+    static let altStoreSourceUrl = "https://github.com/\(githubRepo)/releases/download/latest/altstore_source.json"
 
     private static let manifestBaseUrl = "https://github.com/\(githubRepo)/releases/download/latest/update_manifest.json"
-    private static let rawManifestFallbackUrl = "https://raw.githubusercontent.com/\(githubRepo)/main/update_manifest.json"
     private static let githubApiLatestUrl = "https://api.github.com/repos/\(githubRepo)/releases/latest"
-    private static let mirrorPrefixes = ["https://ghfast.top/", "https://gh-proxy.com/", ""]
+    private static let mirrorPrefixes = ["", "https://gh-proxy.com/", "https://gh-proxy.org/"]
 
     private let tlsDelegate = LenientTLSDelegate()
     private lazy var session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 8
-        cfg.timeoutIntervalForResource = 15
+        cfg.timeoutIntervalForResource = 16
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: cfg, delegate: tlsDelegate, delegateQueue: nil)
     }()
 
     static var currentVersionName: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.1"
     }
 
     static var currentBuildNumber: Int {
-        Int((Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "3") ?? 3
+        Int((Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "4") ?? 4
     }
 
     func checkForUpdate() async throws -> IOSReleaseInfo {
@@ -64,7 +73,6 @@ final class AppUpdateService {
 
         var candidates: [String] = []
         for p in Self.mirrorPrefixes { candidates.append(p + Self.manifestBaseUrl) }
-        for p in Self.mirrorPrefixes { candidates.append(p + Self.rawManifestFallbackUrl) }
         candidates.append(Self.githubApiLatestUrl)
 
         var lastErr: Error?
@@ -89,6 +97,108 @@ final class AppUpdateService {
             }
         }
         throw lastErr ?? NSError(domain: "AppUpdateService", code: -1, userInfo: [NSLocalizedDescriptionKey: "暂时无法连接更新服务器，请检查网络后重试"])
+    }
+
+    /// 在应用内直接下载新版 `.ipa` 到本地文件（自动多线路容错 + 实时进度 + PK 文件头完整性校验）
+    func downloadIpaInApp(
+        info: IOSReleaseInfo,
+        preferMirrorFirst: Bool,
+        onProgress: @escaping @Sendable (Int64, Int64) -> Void
+    ) async throws -> URL {
+        let urls: [String]
+        if preferMirrorFirst && info.rawDownloadUrl.hasPrefix("https://github.com/") {
+            urls = [
+                "https://gh-proxy.com/\(info.rawDownloadUrl)",
+                "https://gh-proxy.org/\(info.rawDownloadUrl)",
+                info.rawDownloadUrl
+            ]
+        } else {
+            urls = info.candidateDownloadUrls
+        }
+
+        let destName = "LibraryArchive-iOS-v\(info.versionName).ipa"
+        let destUrl = FileManager.default.temporaryDirectory.appendingPathComponent(destName)
+        var lastError: Error?
+
+        for urlStr in urls {
+            guard let url = URL(string: urlStr) else { continue }
+            do {
+                let downloaded = try await performSingleFileDownload(
+                    from: url,
+                    destUrl: destUrl,
+                    expectedTotal: info.sizeBytes,
+                    onProgress: onProgress
+                )
+                return downloaded
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? NSError(domain: "AppUpdateService", code: -2, userInfo: [NSLocalizedDescriptionKey: "所有下载线路均未成功，请切换网络后重试"])
+    }
+
+    private func performSingleFileDownload(
+        from url: URL,
+        destUrl: URL,
+        expectedTotal: Int64,
+        onProgress: @escaping @Sendable (Int64, Int64) -> Void
+    ) async throws -> URL {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 30
+        req.setValue("LibraryArchive-iOS/\(Self.currentVersionName)", forHTTPHeaderField: "User-Agent")
+
+        let (asyncBytes, resp) = try await session.bytes(for: req)
+        if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw NSError(domain: "AppUpdateService", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
+        }
+
+        let total = resp.expectedContentLength > 0 ? resp.expectedContentLength : expectedTotal
+        let partUrl = destUrl.appendingPathExtension("part")
+        if FileManager.default.fileExists(atPath: partUrl.path) {
+            try? FileManager.default.removeItem(at: partUrl)
+        }
+        FileManager.default.createFile(atPath: partUrl.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: partUrl)
+        defer { try? handle.close() }
+
+        var buffer = Data()
+        buffer.reserveCapacity(65536)
+        var written: Int64 = 0
+        var headerBytes = Data()
+        var lastTick = Date.distantPast
+
+        for try await byte in asyncBytes {
+            if headerBytes.count < 2 { headerBytes.append(byte) }
+            buffer.append(byte)
+            if buffer.count >= 32768 {
+                handle.write(buffer)
+                written += Int64(buffer.count)
+                buffer.removeAll(keepingCapacity: true)
+                let now = Date()
+                if now.timeIntervalSince(lastTick) >= 0.12 {
+                    lastTick = now
+                    onProgress(written, total)
+                }
+            }
+        }
+        if !buffer.isEmpty {
+            handle.write(buffer)
+            written += Int64(buffer.count)
+            buffer.removeAll()
+        }
+        onProgress(written, max(total, written))
+
+        // 校验有效 IPA（实质为 ZIP，前两字节必为 0x50 0x4B 'PK'，且大于 500 KB）
+        guard written > 512 * 1024, headerBytes.count == 2, headerBytes[0] == 0x50, headerBytes[1] == 0x4B else {
+            try? FileManager.default.removeItem(at: partUrl)
+            throw NSError(domain: "AppUpdateService", code: -3, userInfo: [NSLocalizedDescriptionKey: "下载内容非有效 IPA 文件，自动切换备用线路"])
+        }
+
+        if FileManager.default.fileExists(atPath: destUrl.path) {
+            try? FileManager.default.removeItem(at: destUrl)
+        }
+        try FileManager.default.moveItem(at: partUrl, to: destUrl)
+        return destUrl
     }
 
     private static func parseManifest(

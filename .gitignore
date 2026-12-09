@@ -1,7 +1,9 @@
 .gradle/
+.kotlin/
 local.properties
 build/
 app/build/
 *.apk
+*.ipa
 .idea/
 .DS_Store

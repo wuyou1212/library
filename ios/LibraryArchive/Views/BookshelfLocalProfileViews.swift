@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 // MARK: - 书架视图
@@ -255,6 +256,10 @@ struct ProfileView: View {
 
     @State private var showBackupImporter = false
     @State private var exportedBackupUrl: URL? = nil
+    @State private var isCheckingUpdate = false
+    @State private var updateService = AppUpdateService()
+    @State private var detectedRelease: IOSReleaseInfo? = nil
+    @State private var useChinaMirror = true
 
     private var palette: ArchivePalette { vm.palette }
 
@@ -342,6 +347,34 @@ struct ProfileView: View {
                             title: "恢复备份 / 导入书源 JSON",
                             subtitle: "支持导入全量备份或 Android/Legado 书源文件",
                             action: { showBackupImporter = true }
+                        )
+                        Divider().background(palette.hairline)
+                        profileActionRow(
+                            icon: "arrow.triangle.2.circlepath.circle",
+                            title: isCheckingUpdate ? "正在检查云端更新..." : "检查软件更新 (v\(AppUpdateService.currentVersionName))",
+                            subtitle: "直连云端最新 Release（内置国内加速，免登裸下 .ipa）",
+                            action: {
+                                guard !isCheckingUpdate else { return }
+                                isCheckingUpdate = true
+                                Task {
+                                    do {
+                                        let info = try await updateService.checkForUpdate()
+                                        await MainActor.run {
+                                            isCheckingUpdate = false
+                                            if info.hasUpdate {
+                                                detectedRelease = info
+                                            } else {
+                                                vm.showToast("当前已是最新版本 v\(info.currentVersionName) (Build \(info.currentBuildNumber))")
+                                            }
+                                        }
+                                    } catch {
+                                        await MainActor.run {
+                                            isCheckingUpdate = false
+                                            vm.showToast("检查更新失败：\(error.localizedDescription)")
+                                        }
+                                    }
+                                }
+                            }
                         )
                     }
                     .background(palette.surface)
@@ -436,6 +469,14 @@ struct ProfileView: View {
             if case .success(let urls) = result, let first = urls.first {
                 vm.importBackupOrSourcesFile(from: first)
             }
+        }
+        .sheet(item: $detectedRelease) { info in
+            IOSUpdateSheetView(
+                info: info,
+                useChinaMirror: $useChinaMirror,
+                palette: palette,
+                onToast: { vm.showToast($0) }
+            )
         }
     }
 
@@ -787,6 +828,150 @@ struct BrowseHistoryView: View {
         }
         .fullScreenCover(item: $selectedVideo) { item in
             VideoDetailAndPlayerView(item: item).environmentObject(vm)
+        }
+    }
+}
+
+// MARK: - iOS 软件更新详情弹窗（支持国内加速、TrollStore 巨魔、SideStore/AltStore 与免登裸下 .ipa）
+
+struct IOSUpdateSheetView: View {
+    let info: IOSReleaseInfo
+    @Binding var useChinaMirror: Bool
+    let palette: ArchivePalette
+    let onToast: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    private var activeUrl: String {
+        info.downloadUrl(useChinaMirror: useChinaMirror)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("发现新版本 v\(info.versionName)")
+                                .font(.system(size: 20, weight: .bold))
+                                .foregroundColor(palette.inkPrimary)
+                            Spacer()
+                            if !info.formattedSize.isEmpty {
+                                Text(info.formattedSize)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundColor(palette.inkMuted)
+                            }
+                        }
+                        Text("当前 v\(info.currentVersionName) (Build \(info.currentBuildNumber)) → 最新 v\(info.versionName) (Build \(info.buildNumber))")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundColor(palette.inkMuted)
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("更新说明")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(palette.inkPrimary)
+                        Text(info.releaseNotes)
+                            .font(.system(size: 13.5))
+                            .foregroundColor(palette.inkSecondary)
+                            .lineSpacing(4)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
+
+                    Toggle(isOn: $useChinaMirror) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("启用国内加速通道")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundColor(palette.inkPrimary)
+                            Text("国内无代理环境建议保持开启，直下免解压 .ipa")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(palette.inkMuted)
+                        }
+                    }
+                    .tint(palette.primaryButtonBg)
+                    .padding(12)
+                    .background(palette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
+
+                    VStack(spacing: 10) {
+                        Button {
+                            AppUpdateService.openInBrowser(activeUrl)
+                        } label: {
+                            Label("直接下载新版 .ipa（免登录免解压）", systemImage: "arrow.down.circle.fill")
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundColor(palette.primaryButtonFg)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 13)
+                                .background(palette.primaryButtonBg)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+
+                        HStack(spacing: 10) {
+                            Button {
+                                if !AppUpdateService.openInstallerScheme(schemePrefix: "apple-magnifier://install?url=", ipaUrl: activeUrl) {
+                                    onToast("当前设备未检测到 TrollStore 巨魔商店，请使用直接下载")
+                                }
+                            } label: {
+                                Label("巨魔直装", systemImage: "wand.and.stars")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(palette.inkPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 11)
+                                    .background(palette.surface)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
+                            }
+
+                            Button {
+                                let ok = AppUpdateService.openInstallerScheme(schemePrefix: "sidestore://install?url=", ipaUrl: activeUrl)
+                                    || AppUpdateService.openInstallerScheme(schemePrefix: "altstore://install?url=", ipaUrl: activeUrl)
+                                if !ok {
+                                    onToast("未检测到 SideStore / AltStore，请使用直接下载")
+                                }
+                            } label: {
+                                Label("SideStore 直装", systemImage: "arrow.clockwise.circle")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(palette.inkPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 11)
+                                    .background(palette.surface)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
+                            }
+                        }
+
+                        Button {
+                            UIPasteboard.general.string = activeUrl
+                            onToast("已复制新版 .ipa 直链，可直接发给朋友或粘贴到轻松签")
+                        } label: {
+                            Label("复制 .ipa 直链（用于轻松签 / 转发给朋友）", systemImage: "doc.on.doc")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(palette.inkSecondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(palette.surfaceSubtle)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+
+                    Text("提示：覆盖安装不会清除你的书架、书源、片源与阅读记录。")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(palette.inkMuted)
+                }
+                .padding(16)
+            }
+            .background(palette.background.ignoresSafeArea())
+            .navigationTitle("软件更新")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
         }
     }
 }

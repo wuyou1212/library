@@ -1,43 +1,10 @@
 ﻿[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
 
-Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "  图书馆 (Library Archive) iOS 免 Mac 云编译 IPA 一键上传" -ForegroundColor Cyan
-Write-Host "============================================================" -ForegroundColor Cyan
+Write-Host "================================================================" -ForegroundColor Cyan
+Write-Host "  图书馆 (Library Archive) 双端一键云编译 & 自动发版 (iOS + Android)" -ForegroundColor Cyan
+Write-Host "================================================================" -ForegroundColor Cyan
 Write-Host ""
-Write-Host "准备工作（只需 30 秒）：" -ForegroundColor Yellow
-Write-Host "  1. 在浏览器打开 https://github.com/new 登录 GitHub"
-Write-Host "  2. Repository name 随便填个英文名（例如 library-ios），选 Private(私有) 或 Public"
-Write-Host "  3. 点绿色按钮 Create repository 创建空仓库"
-Write-Host "  4. 复制页面上显示的仓库链接（格式：https://github.com/你的用户名/仓库名.git）"
-Write-Host ""
-
-$openNew = Read-Host "如果还没建仓库，输入 y 自动在浏览器打开新建页；已有仓库直接按回车跳过"
-if ($openNew.Trim().ToLower() -eq "y") {
-    Start-Process "https://github.com/new"
-    Write-Host "已在浏览器打开 GitHub 新建仓库页面，建好后复制链接回到这里粘贴即可。" -ForegroundColor Green
-    Write-Host ""
-}
-
-$repoUrl = ""
-while ($true) {
-    $inputUrl = Read-Host "请粘贴完整的 GitHub 仓库链接 (必须以 https://github.com/ 或 git@ 开头)"
-    $inputUrl = $inputUrl.Trim().TrimEnd("/")
-    if ([string]::IsNullOrWhiteSpace($inputUrl)) {
-        Write-Host "[已取消] 未输入仓库地址。" -ForegroundColor Red
-        Read-Host "按回车键退出"
-        exit 1
-    }
-    if ($inputUrl -match "^https?://[^/]+/.+/.+" -or $inputUrl -match "^git@.+:.+/.+") {
-        $repoUrl = $inputUrl
-        break
-    }
-    Write-Host "[格式不对] 你输入的是 '$inputUrl'，请粘贴完整的仓库网址，例如：https://github.com/张三/library-ios" -ForegroundColor Red
-}
-
-if ($repoUrl -notmatch "\.git$" -and $repoUrl -match "^https?://") {
-    $repoUrl = "$repoUrl.git"
-}
 
 $gitCmd = Get-Command git -ErrorAction SilentlyContinue
 if (-not $gitCmd) {
@@ -55,20 +22,6 @@ if (-not $gitCmd) {
     exit 1
 }
 
-# 自动检测 Windows 系统代理并临时注入 Git，解决开代理后 git push 连不上 GitHub 的问题
-$gitProxyArgs = @()
-try {
-    $inet = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings" -ErrorAction SilentlyContinue
-    if ($inet.ProxyEnable -eq 1 -and -not [string]::IsNullOrWhiteSpace($inet.ProxyServer)) {
-        $psrv = $inet.ProxyServer.Trim()
-        if ($psrv -notmatch "^https?://|^socks") {
-            $psrv = "http://$psrv"
-        }
-        $gitProxyArgs = @("-c", "http.proxy=$psrv", "-c", "https.proxy=$psrv")
-        Write-Host "已自动检测到系统代理并同步给 Git: $psrv" -ForegroundColor Green
-    }
-} catch {}
-
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $projectRoot
 
@@ -76,6 +29,54 @@ if (-not (Test-Path ".git")) {
     git init
     git branch -M main
 }
+
+$existingOrigin = (git remote get-url origin 2>$null)
+$repoUrl = ""
+if (-not [string]::IsNullOrWhiteSpace($existingOrigin) -and ($existingOrigin -match "^https?://|^git@")) {
+    Write-Host "检测到已绑定云发布仓库: $existingOrigin" -ForegroundColor Green
+    $override = Read-Host "直接按回车使用该仓库（或粘贴新仓库链接替换）"
+    if ([string]::IsNullOrWhiteSpace($override)) {
+        $repoUrl = $existingOrigin.Trim()
+    } else {
+        $repoUrl = $override.Trim().TrimEnd("/")
+    }
+} else {
+    $openNew = Read-Host "还没建仓库可输入 y 自动打开新建页；已有仓库直接按回车"
+    if ($openNew.Trim().ToLower() -eq "y") {
+        Start-Process "https://github.com/new"
+    }
+    while ($true) {
+        $inputUrl = Read-Host "请粘贴完整 GitHub 仓库链接 (以 https://github.com/ 开头)"
+        $inputUrl = $inputUrl.Trim().TrimEnd("/")
+        if ([string]::IsNullOrWhiteSpace($inputUrl)) { exit 1 }
+        if ($inputUrl -match "^https?://[^/]+/.+/.+" -or $inputUrl -match "^git@.+:.+/.+") {
+            $repoUrl = $inputUrl
+            break
+        }
+        Write-Host "[格式不对] 请粘贴完整的 https://github.com/用户名/仓库名" -ForegroundColor Red
+    }
+}
+
+if ($repoUrl -notmatch "\.git$" -and $repoUrl -match "^https?://") {
+    $repoUrl = "$repoUrl.git"
+}
+
+$releaseNotes = Read-Host "请输入本次更新说明（直接回车则自动使用默认更新日志）"
+if ([string]::IsNullOrWhiteSpace($releaseNotes)) {
+    $releaseNotes = "双端更新：支持应用内检查软件更新与云端自动直链发版"
+}
+
+# 自动检测 Windows 系统代理并临时注入 Git
+$gitProxyArgs = @()
+try {
+    $inet = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings" -ErrorAction SilentlyContinue
+    if ($inet.ProxyEnable -eq 1 -and -not [string]::IsNullOrWhiteSpace($inet.ProxyServer)) {
+        $psrv = $inet.ProxyServer.Trim()
+        if ($psrv -notmatch "^https?://|^socks") { $psrv = "http://$psrv" }
+        $gitProxyArgs = @("-c", "http.proxy=$psrv", "-c", "https.proxy=$psrv")
+        Write-Host "已自动同步系统代理给 Git: $psrv" -ForegroundColor Green
+    }
+} catch {}
 
 $uName = (git config user.name 2>$null)
 $uEmail = (git config user.email 2>$null)
@@ -88,19 +89,20 @@ local.properties
 build/
 app/build/
 *.apk
+*.ipa
 .idea/
 .DS_Store
 "@
 [System.IO.File]::WriteAllText((Join-Path $projectRoot ".gitignore"), $gitignoreContent, (New-Object System.Text.UTF8Encoding($false)))
 
 Write-Host ""
-Write-Host "正在打包暂存 ios/ 与 .github/workflows/..." -ForegroundColor Green
-git add ios .github .gitignore
+Write-Host "正在打包暂存 iOS + Android 源码与云发布工作流..." -ForegroundColor Green
+git add ios .github .gitignore app gradle gradlew gradlew.bat build.gradle.kts settings.gradle.kts gradle.properties README.md 2>$null
 git diff --cached --quiet
 if ($LASTEXITCODE -ne 0) {
-    git commit -m "Build iOS LibraryArchive v1.0.0 IPA"
+    git commit -m "$releaseNotes"
 } else {
-    Write-Host "iOS 源码已是最新提交，直接推送。" -ForegroundColor DarkGray
+    Write-Host "源码无新变动，将触发推送..." -ForegroundColor DarkGray
 }
 
 git remote remove origin 2>$null
@@ -108,27 +110,24 @@ git remote add origin $repoUrl
 
 Write-Host ""
 Write-Host "正在推送到 $repoUrl ..." -ForegroundColor Green
-Write-Host "（如首次推送，请在弹出的 GitHub 登录框点 Sign in with your browser 完成授权）" -ForegroundColor Yellow
-
 $allArgs = $gitProxyArgs + @("push", "-u", "origin", "main", "--force")
 & git @allArgs
 
 if ($LASTEXITCODE -ne 0) {
-    Write-Host ""
-    Write-Host "[推送失败] 常见原因排查：" -ForegroundColor Red
-    Write-Host "  1. 尚未登录 GitHub 或弹窗被取消；"
-    Write-Host "  2. 仓库链接拼写错误，或不是你本人账号下的仓库；"
-    Write-Host "  3. 若你刚才登录时选择用 Token，请确保勾选了 repo 和 workflow 两项权限！"
+    Write-Host "[推送失败] 请检查网络或 GitHub 登录授权。" -ForegroundColor Red
     Read-Host "按回车键退出"
     exit 1
 }
 
-$actionsUrl = ($repoUrl -replace "\.git$", "") + "/actions"
+$baseWeb = $repoUrl -replace "\.git$", ""
+$actionsUrl = "$baseWeb/actions"
+$releaseUrl = "$baseWeb/releases/latest"
 Write-Host ""
-Write-Host "============================================================" -ForegroundColor Green
-Write-Host "  推送成功！GitHub 正在自动用云端 macOS 为你编译 .ipa！" -ForegroundColor Green
-Write-Host "  即将为你自动打开构建进度页: $actionsUrl" -ForegroundColor Cyan
-Write-Host "  等待约 3~4 分钟变绿后，拉到页面底部 Artifacts 下载即可！" -ForegroundColor Green
-Write-Host "============================================================" -ForegroundColor Green
+Write-Host "================================================================" -ForegroundColor Green
+Write-Host "  推送成功！云端正在同时编译最新 iOS .ipa 和 Android .apk！" -ForegroundColor Green
+Write-Host "  构建进度页: $actionsUrl" -ForegroundColor Cyan
+Write-Host "  免登录直链发版页(约3~4分钟后刷新): $releaseUrl" -ForegroundColor Yellow
+Write-Host "  发版完成后，手机在「我的 -> 检查软件更新」即可一键更新！" -ForegroundColor Green
+Write-Host "================================================================" -ForegroundColor Green
 Start-Process $actionsUrl
 Read-Host "按回车键关闭窗口"

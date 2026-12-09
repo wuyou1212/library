@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 极简立式书套几何徽标（纯暖白单色，呼应 3D 档案书架） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 左侧书脊 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F6F5F0"
+        android:strokeWidth="2.8"
+        android:strokeLineJoin="round"
+        android:pathData="M34,36 L44,39 L44,78 L34,75 Z" />
+    <!-- 右侧斜角封面 -->
+    <path
+        android:fillColor="#F6F5F0"
+        android:pathData="M44,39 L74,29 L74,68 L44,78 Z" />
+    <!-- 封面内嵌装帧窗口 -->
+    <path
+        android:fillColor="#181816"
+        android:pathData="M50,43 L68,37 L68,61 L50,67 Z" />
+    <!-- 顶部书页厚度线 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F6F5F0"
+        android:strokeWidth="2.4"
+        android:strokeLineJoin="round"
+        android:pathData="M34,36 L64,26 L74,29" />
+    <!-- 书脊底部招牌小圆孔 -->
+    <path
+        android:fillColor="#F6F5F0"
+        android:pathData="M39,69 m-1.6,0 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0" />
+</vector>

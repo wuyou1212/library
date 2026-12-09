@@ -105,7 +105,7 @@ final class ArchiveViewModel: ObservableObject {
     // 本地 TXT 分章缓存
     private var localChapterCache: [String: [(title: String, content: String)]] = [:]
 
-    // MARK: - 影视放映室状态
+    // MARK: - 影视放映室状态（片库点播与直播彻底分离，对齐 Android 版）
     @Published var videoSources: [VideoSource] = []
     @Published var activeVideoSourceId: String = ""
     @Published var videoCategories: [VideoCategory] = []
@@ -115,6 +115,13 @@ final class ArchiveViewModel: ObservableObject {
     @Published var videoError: String? = nil
     @Published var videoPage: Int = 1
     @Published var videoHasMore: Bool = false
+
+    @Published var activeLiveSourceId: String = ""
+    @Published var liveCategories: [VideoCategory] = []
+    @Published var activeLiveCategoryId: String = ""
+    @Published var liveFeed: [VideoItem] = []
+    @Published var isLoadingLive: Bool = false
+    @Published var liveError: String? = nil
 
     @Published var videoWatchlist: [VideoItem] = []
     @Published var videoHistory: [VideoItem] = []
@@ -134,6 +141,7 @@ final class ArchiveViewModel: ObservableObject {
     private var altSearchTask: Task<Void, Never>?
     private var batchCheckTask: Task<Void, Never>?
     private var videoFeedTask: Task<Void, Never>?
+    private var liveFeedTask: Task<Void, Never>?
     private var videoSearchTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
 
@@ -150,20 +158,24 @@ final class ArchiveViewModel: ObservableObject {
         self.videoHistory = store.loadVideoHistory()
         self.localVideos = store.loadLocalVideos()
 
-        // 恢复上次选择的影视站点
+        // 恢复上次选择的影视点播站点与直播站点
         if !loadedSettings.lastVideoSourceId.isEmpty,
-           videoSources.contains(where: { $0.id == loadedSettings.lastVideoSourceId && $0.enabled }) {
+           videoSources.contains(where: { $0.id == loadedSettings.lastVideoSourceId && $0.enabled && !$0.kind.isLive }) {
             self.activeVideoSourceId = loadedSettings.lastVideoSourceId
-        } else if let firstVideo = videoSources.first(where: { $0.enabled }) {
-            self.activeVideoSourceId = firstVideo.id
+        } else if let firstVod = videoSources.first(where: { $0.enabled && !$0.kind.isLive }) {
+            self.activeVideoSourceId = firstVod.id
+        } else if let firstAny = videoSources.first(where: { $0.enabled }) {
+            self.activeVideoSourceId = firstAny.id
+        }
+        if let firstLive = videoSources.first(where: { $0.enabled && $0.kind.isLive }) {
+            self.activeLiveSourceId = firstLive.id
         }
 
         // 启动时静默恢复当前频道文库与当前片源片库
         bootstrapChannelIfNeeded(.novel)
         bootstrapChannelIfNeeded(.comic)
-        if !activeVideoSourceId.isEmpty {
-            loadVideoFeed(reset: true)
-        }
+        if !activeVideoSourceId.isEmpty { loadVideoFeed(reset: true) }
+        if !activeLiveSourceId.isEmpty { loadLiveFeed() }
     }
 
     // MARK: - 轻提示
@@ -397,6 +409,24 @@ final class ArchiveViewModel: ObservableObject {
         } catch {
             showToast("导入失败：\(error.localizedDescription)")
         }
+    }
+
+    func importCuratedSubscription(_ sub: CuratedBookSubscription) async {
+        let urls = [sub.url, sub.mirrorUrl].compactMap { $0 }.filter { !$0.isEmpty }
+        var lastErr: Error?
+        for u in urls {
+            do {
+                let (raw, _) = try await bookEngine.fetchRawText(from: u)
+                let parsed = BookSourceEngine.parseLegadoSourcesJson(raw)
+                if !parsed.isEmpty {
+                    mergeImportedBookSources(parsed)
+                    return
+                }
+            } catch {
+                lastErr = error
+            }
+        }
+        showToast("订阅「\(sub.name)」失败：\(lastErr?.localizedDescription ?? "未解析到书源")")
     }
 
     func importBookSources(fromFileUrl url: URL) {
@@ -1024,10 +1054,17 @@ final class ArchiveViewModel: ObservableObject {
         showToast("已清空阅读浏览记录")
     }
 
-    // MARK: - 影视放映室
+    // MARK: - 影视放映室（点播片库 + 独立直播频道）
+
+    var vodVideoSources: [VideoSource] { videoSources.filter { !$0.kind.isLive } }
+    var liveVideoSources: [VideoSource] { videoSources.filter { $0.kind.isLive } }
 
     var activeVideoSource: VideoSource? {
         videoSources.first(where: { $0.id == activeVideoSourceId })
+    }
+
+    var activeLiveSource: VideoSource? {
+        videoSources.first(where: { $0.id == activeLiveSourceId })
     }
 
     func importVideoConfig(urlOrText: String) async {
@@ -1042,7 +1079,7 @@ final class ArchiveViewModel: ObservableObject {
             }
             if summary.sources.isEmpty {
                 if summary.skippedAndroidJarCount > 0 {
-                    showToast("该配置全部为 Android DEX JAR 站点（\(summary.skippedAndroidJarCount) 个），iOS 安全沙箱仅支持苹果 CMS / T4 / M3U 直播源")
+                    showToast("该配置均为 Android DEX 私有插件（\(summary.skippedAndroidJarCount) 个），iOS 沙箱无法直接运行 DEX")
                 } else {
                     showToast("未识别到可用的影视站点或直播源")
                 }
@@ -1050,15 +1087,30 @@ final class ArchiveViewModel: ObservableObject {
             }
             var map = Dictionary(uniqueKeysWithValues: videoSources.map { ($0.id, $0) })
             for s in summary.sources { map[s.id] = s }
-            videoSources = Array(map.values).sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
-            store.saveVideoSources(videoSources)
-            if activeVideoSourceId.isEmpty, let first = summary.sources.first {
-                selectVideoSource(first)
+            videoSources = Array(map.values).sorted {
+                if $0.kind.isLive != $1.kind.isLive { return !$0.kind.isLive && $1.kind.isLive }
+                if $0.kind == .doubanHot && $1.kind != .doubanHot { return true }
+                return $0.name.localizedCompare($1.name) == .orderedAscending
             }
+            store.saveVideoSources(videoSources)
+
+            // 优先切换到刚导入的可用点播源（如 B站 / XBPQ / CMS / 豆瓣），以及第一个可用直播源
+            if let preferredVod = summary.sources.first(where: { !$0.kind.isLive && $0.kind != .doubanHot })
+                ?? summary.sources.first(where: { !$0.kind.isLive }) {
+                selectVideoSource(preferredVod)
+            } else if activeVideoSourceId.isEmpty, let firstAny = summary.sources.first {
+                selectVideoSource(firstAny)
+            }
+            if let firstLive = summary.sources.first(where: { $0.kind.isLive }) {
+                selectLiveSource(firstLive)
+            }
+
+            let vodCnt = summary.sources.filter { !$0.kind.isLive }.count
+            let liveCnt = summary.sources.filter { $0.kind.isLive }.count
             if summary.skippedAndroidJarCount > 0 {
-                showToast("已导入 \(summary.sources.count) 个 iOS 可用站点（跳过 \(summary.skippedAndroidJarCount) 个 Android JAR 站）")
+                showToast("已导入 \(vodCnt) 个影视站 + \(liveCnt) 个直播源（跳过 \(summary.skippedAndroidJarCount) 个 Android JAR 站）")
             } else {
-                showToast("已导入 \(summary.sources.count) 个影视/直播站点")
+                showToast("已导入 \(vodCnt) 个影视站 + \(liveCnt) 个直播源")
             }
         } catch {
             showToast("导入片源失败：\(error.localizedDescription)")
@@ -1066,6 +1118,10 @@ final class ArchiveViewModel: ObservableObject {
     }
 
     func selectVideoSource(_ source: VideoSource) {
+        if source.kind.isLive {
+            selectLiveSource(source)
+            return
+        }
         activeVideoSourceId = source.id
         settings.lastVideoSourceId = source.id
         store.saveSettings(settings)
@@ -1079,16 +1135,79 @@ final class ArchiveViewModel: ObservableObject {
         loadVideoFeed(reset: true)
     }
 
+    func selectLiveSource(_ source: VideoSource) {
+        activeLiveSourceId = source.id
+        activeLiveCategoryId = ""
+        liveCategories = []
+        loadLiveFeed()
+    }
+
+    func selectLiveCategory(_ catId: String) {
+        activeLiveCategoryId = catId
+        loadLiveFeed()
+    }
+
+    func loadLiveFeed() {
+        liveFeedTask?.cancel()
+        guard let source = activeLiveSource else {
+            liveFeed = []
+            return
+        }
+        isLoadingLive = true
+        liveError = nil
+        liveFeedTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let (cats, items, _) = try await videoEngine.fetchFeed(
+                    source: source,
+                    categoryId: self.activeLiveCategoryId,
+                    page: 1
+                )
+                guard !Task.isCancelled else { return }
+                self.liveCategories = cats
+                self.liveFeed = items
+                self.isLoadingLive = false
+                if items.isEmpty {
+                    self.liveError = "当前直播单未解析出可用频道，可切换其他直播源"
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.isLoadingLive = false
+                self.liveError = error.localizedDescription
+            }
+        }
+    }
+
     func deleteVideoSource(_ sourceId: String) {
         videoSources.removeAll { $0.id == sourceId }
         store.saveVideoSources(videoSources)
         if activeVideoSourceId == sourceId {
-            activeVideoSourceId = videoSources.first(where: { $0.enabled })?.id ?? ""
+            activeVideoSourceId = vodVideoSources.first?.id ?? ""
             videoFeed = []
             videoCategories = []
             if !activeVideoSourceId.isEmpty { loadVideoFeed(reset: true) }
         }
+        if activeLiveSourceId == sourceId {
+            activeLiveSourceId = liveVideoSources.first?.id ?? ""
+            liveFeed = []
+            liveCategories = []
+            if !activeLiveSourceId.isEmpty { loadLiveFeed() }
+        }
         showToast("已删除影视站点")
+    }
+
+    func clearAllVideoSources() {
+        videoFeedTask?.cancel()
+        liveFeedTask?.cancel()
+        videoSources = []
+        activeVideoSourceId = ""
+        activeLiveSourceId = ""
+        videoCategories = []
+        videoFeed = []
+        liveCategories = []
+        liveFeed = []
+        store.saveVideoSources([])
+        showToast("已清空所有影视与直播站点")
     }
 
     func loadVideoFeed(reset: Bool) {

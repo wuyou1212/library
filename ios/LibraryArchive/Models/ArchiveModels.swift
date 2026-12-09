@@ -276,7 +276,7 @@ struct SourceCheckResult: Codable, Hashable {
     var authUrl: String?
 }
 
-// MARK: - 影视放映室模型（苹果 CMS JSON/XML / TVBox T4 / AppYsV2 / XBPQ / M3U / 本地视频）
+// MARK: - 影视放映室模型（苹果 CMS JSON/XML / TVBox T4 / AppYsV2 / XBPQ / B站原生 / 豆瓣热播 / M3U 直播 / 本地视频）
 
 enum VideoSourceKind: String, Codable {
     case maccmsJson = "MACCMS_JSON"
@@ -284,6 +284,8 @@ enum VideoSourceKind: String, Codable {
     case tvboxT4 = "TVBOX_T4"
     case appYsV2 = "APP_YS_V2"
     case xbpqRule = "XBPQ_RULE"
+    case biliApi = "BILI_API"
+    case doubanHot = "DOUBAN_HOT"
     case m3uPlaylist = "M3U_PLAYLIST"
 
     var badgeLabel: String {
@@ -293,9 +295,13 @@ enum VideoSourceKind: String, Codable {
         case .tvboxT4: return "T4"
         case .appYsV2: return "APP"
         case .xbpqRule: return "XBPQ"
+        case .biliApi: return "B站"
+        case .doubanHot: return "豆瓣"
         case .m3uPlaylist: return "直播"
         }
     }
+
+    var isLive: Bool { self == .m3uPlaylist }
 }
 
 struct VideoCategory: Codable, Identifiable, Hashable {
@@ -312,6 +318,7 @@ struct VideoSource: Codable, Identifiable, Hashable {
     var enabled: Bool = true
     var repoUrl: String?
     var extSpec: String? = nil
+    var userAgent: String? = nil
     var notes: String = ""
 
     init(
@@ -323,6 +330,7 @@ struct VideoSource: Codable, Identifiable, Hashable {
         enabled: Bool = true,
         repoUrl: String? = nil,
         extSpec: String? = nil,
+        userAgent: String? = nil,
         notes: String = ""
     ) {
         self.id = id
@@ -333,6 +341,7 @@ struct VideoSource: Codable, Identifiable, Hashable {
         self.enabled = enabled
         self.repoUrl = repoUrl
         self.extSpec = extSpec
+        self.userAgent = userAgent
         self.notes = notes
     }
 
@@ -346,8 +355,134 @@ struct VideoSource: Codable, Identifiable, Hashable {
         self.enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
         self.repoUrl = try? c.decodeIfPresent(String.self, forKey: .repoUrl)
         self.extSpec = try? c.decodeIfPresent(String.self, forKey: .extSpec)
+        self.userAgent = try? c.decodeIfPresent(String.self, forKey: .userAgent)
         self.notes = (try? c.decodeIfPresent(String.self, forKey: .notes)) ?? ""
     }
+}
+
+/// 主流社区精品书源订阅项（与 Android 端 `source_subscriptions.json` 完全对齐）
+struct CuratedBookSubscription: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let maintainer: String
+    let category: String
+    let mediaScope: String
+    let description: String
+    let url: String
+    let mirrorUrl: String?
+    let directJson: Bool
+    let estimatedCount: String
+
+    static let defaults: [CuratedBookSubscription] = [
+        CuratedBookSubscription(
+            id: "xiu2_yuedu",
+            name: "XIU2 精品书源合集",
+            maintainer: "XIU2 / yuedu",
+            category: "综合精品",
+            mediaScope: "小说",
+            description: "社区长期高频维护，每日自动抓取清洗并剔除失效源，支持直链一键覆盖更新。",
+            url: "https://fastly.jsdelivr.net/gh/XIU2/yuedu@master/shuyuan",
+            mirrorUrl: "https://xiu2.github.io/yuedu/shuyuan",
+            directJson: true,
+            estimatedCount: "约 120+ 清洗源"
+        ),
+        CuratedBookSubscription(
+            id: "liufuyou_yck",
+            name: "YCK 源仓库小说整合",
+            maintainer: "liufuyou / read",
+            category: "综合精品",
+            mediaScope: "小说",
+            description: "汇聚 YCK 源仓库主流高可用小说源并定期去重校验，内置 jsDelivr 加速镜像。",
+            url: "https://cdn.jsdelivr.net/gh/liufuyou/read@main/sources/yck-novel.json",
+            mirrorUrl: "https://ghfast.top/https://raw.githubusercontent.com/liufuyou/read/main/sources/yck-novel.json",
+            directJson: true,
+            estimatedCount: "约 300+ 校验源"
+        ),
+        CuratedBookSubscription(
+            id: "liufuyou_yiove",
+            name: "Yiove 精品小说整合",
+            maintainer: "liufuyou / read",
+            category: "综合精品",
+            mediaScope: "小说",
+            description: "整理自 Yiove 高质量聚合书源仓库，分类清晰，覆盖网文、出版与轻小说。",
+            url: "https://cdn.jsdelivr.net/gh/liufuyou/read@main/sources/yiove-novel.json",
+            mirrorUrl: "https://ghfast.top/https://raw.githubusercontent.com/liufuyou/read/main/sources/yiove-novel.json",
+            directJson: true,
+            estimatedCount: "约 200+ 校验源"
+        ),
+        CuratedBookSubscription(
+            id: "shidahuilang_good",
+            name: "大灰狼校验精品合集",
+            maintainer: "shidahuilang / shuyuan",
+            category: "综合精品",
+            mediaScope: "小说 / 轻小说",
+            description: "国内老牌大型 Legado 书源仓库的精选校验版 good.json，收录面广。",
+            url: "https://fastly.jsdelivr.net/gh/shidahuilang/shuyuan@shuyuan/good.json",
+            mirrorUrl: "https://ghfast.top/https://raw.githubusercontent.com/shidahuilang/shuyuan/shuyuan/good.json",
+            directJson: true,
+            estimatedCount: "约 500+ 综合源"
+        ),
+        CuratedBookSubscription(
+            id: "jiwangyihao_lightnovel",
+            name: "吉的轻小说与漫画专源",
+            maintainer: "jiwangyihao / source-j-legado",
+            category: "轻小说与漫画",
+            mediaScope: "轻小说 / 漫画",
+            description: "专注轻小说（如哔哩轻小说等）与衍生漫画源深度维护，含加速直链。",
+            url: "https://fastly.jsdelivr.net/gh/jiwangyihao/source-j-legado@main/bilinovel.json",
+            mirrorUrl: "https://ghfast.top/https://raw.githubusercontent.com/jiwangyihao/source-j-legado/main/bilinovel.json",
+            directJson: true,
+            estimatedCount: "专项维护源"
+        ),
+        CuratedBookSubscription(
+            id: "entr0pia_mixed",
+            name: "MyLegadoSource 小说漫画集",
+            maintainer: "entr0pia",
+            category: "轻小说与漫画",
+            mediaScope: "小说 / 漫画",
+            description: "开源社区自选归档合集，同时收录精选小说源与多站点漫画图源。",
+            url: "https://fastly.jsdelivr.net/gh/entr0pia/MyLegadoSource@master/bookSource.json",
+            mirrorUrl: "https://ghfast.top/https://raw.githubusercontent.com/entr0pia/MyLegadoSource/master/bookSource.json",
+            directJson: true,
+            estimatedCount: "综合 + 漫画源"
+        ),
+        CuratedBookSubscription(
+            id: "fusn126_lk",
+            name: "轻之国度 API 小说漫画源",
+            maintainer: "fusn126 / lk-book-source",
+            category: "轻小说与漫画",
+            mediaScope: "轻小说 / 漫画",
+            description: "适配轻之国度新接口的 Legado 规则源，同时支持轻小说与漫画条目。",
+            url: "https://fastly.jsdelivr.net/gh/fusn126/lk-book-source@master/lk-new-api.json",
+            mirrorUrl: "https://ghfast.top/https://raw.githubusercontent.com/fusn126/lk-book-source/master/lk-new-api.json",
+            directJson: true,
+            estimatedCount: "专项 API 源"
+        ),
+        CuratedBookSubscription(
+            id: "portal_yckceo",
+            name: "源仓库（YCK）官方站",
+            maintainer: "yckceo.com",
+            category: "社区发布页",
+            mediaScope: "小说 / 漫画",
+            description: "老牌中文书源与漫画源聚合门户，可打开网页按热度检索单源并复制链接导入。",
+            url: "https://www.yckceo.com/",
+            mirrorUrl: nil,
+            directJson: false,
+            estimatedCount: "网页直达"
+        ),
+        CuratedBookSubscription(
+            id: "portal_yiove",
+            name: "Yiove 书源仓库",
+            maintainer: "shuyuan.yiove.com",
+            category: "社区发布页",
+            mediaScope: "小说 / 漫画",
+            description: "高质量中文书源与漫画源共享社区，支持按分类浏览复制 JSON。",
+            url: "https://shuyuan.yiove.com/",
+            mirrorUrl: nil,
+            directJson: false,
+            estimatedCount: "网页直达"
+        )
+    ]
 }
 
 struct PlayableStream: Hashable {

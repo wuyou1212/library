@@ -10,6 +10,7 @@ struct BookshelfView: View {
     let onOpenSearch: () -> Void
 
     @State private var filter: MediaFilter = .all
+    @State private var isGridView: Bool = true
     private var palette: ArchivePalette { vm.palette }
 
     private var displayedBooks: [BookItem] {
@@ -35,6 +36,15 @@ struct BookshelfView: View {
                             .foregroundColor(palette.inkMuted)
                     }
                     Spacer()
+                    Button { isGridView.toggle() } label: {
+                        Image(systemName: isGridView ? "list.bullet" : "square.grid.3x3")
+                            .font(.system(size: 14.5, weight: .medium))
+                            .foregroundColor(palette.inkPrimary)
+                            .frame(width: 36, height: 36)
+                            .background(palette.surface)
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(palette.hairline, lineWidth: 0.8))
+                    }
                     Button(action: onOpenSearch) {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 15, weight: .medium))
@@ -71,6 +81,47 @@ struct BookshelfView: View {
                             action: onOpenSearch
                         )
                         .padding(16)
+                    }
+                } else if isGridView {
+                    ScrollView {
+                        let cols = [
+                            GridItem(.flexible(), spacing: 12),
+                            GridItem(.flexible(), spacing: 12),
+                            GridItem(.flexible(), spacing: 12)
+                        ]
+                        LazyVGrid(columns: cols, spacing: 16) {
+                            ForEach(displayedBooks) { book in
+                                Button { onOpenBook(book) } label: {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        ArchiveCoverView(
+                                            urlString: book.coverUrl,
+                                            referer: book.coverReferer,
+                                            title: book.title,
+                                            code: book.catalogCode,
+                                            badge: book.isLocal ? "TXT" : book.mediaType.codePrefix,
+                                            palette: palette
+                                        )
+                                        Text(book.title)
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundColor(palette.inkPrimary)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+                                        Text(book.lastChapterTitle.isEmpty ? book.author : book.lastChapterTitle)
+                                            .font(.system(size: 10.5))
+                                            .foregroundColor(palette.inkMuted)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button(role: .destructive) { vm.toggleShelf(book) } label: {
+                                        Label("移出书架", systemImage: "trash")
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 92)
                     }
                 } else {
                     List {

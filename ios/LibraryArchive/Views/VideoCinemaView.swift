@@ -9,8 +9,10 @@ struct VideoCinemaView: View {
     @EnvironmentObject var vm: ArchiveViewModel
     let onOpenVideoSearch: () -> Void
 
-    @State private var activeTab: Int = 0 // 0=片库 1=追番 2=本地
+    @State private var activeTab: Int = 0 // 0=片库 1=直播 2=追番 3=本地（对齐 Android 4 标签）
     @State private var showSitePicker = false
+    @State private var sitePickerQuery = ""
+    @State private var sitePickerKindFilter = 0 // 0=全部 1=点播 2=直播
     @State private var showImportSheet = false
     @State private var importInput = ""
     @State private var isImporting = false
@@ -18,6 +20,18 @@ struct VideoCinemaView: View {
     @State private var selectedVideo: VideoItem? = nil
 
     private var palette: ArchivePalette { vm.palette }
+
+    private var filteredSitePickerSources: [VideoSource] {
+        let q = sitePickerQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return vm.videoSources.filter { src in
+            if sitePickerKindFilter == 1 && src.kind.isLive { return false }
+            if sitePickerKindFilter == 2 && !src.kind.isLive { return false }
+            if q.isEmpty { return true }
+            return src.name.localizedCaseInsensitiveContains(q)
+                || src.notes.localizedCaseInsensitiveContains(q)
+                || src.kind.badgeLabel.localizedCaseInsensitiveContains(q)
+        }
+    }
 
     var body: some View {
         ArchiveGridBackground(palette: palette, showGrid: vm.settings.showShelfGridLines) {
@@ -28,6 +42,8 @@ struct VideoCinemaView: View {
                 if activeTab == 0 {
                     catalogTabView
                 } else if activeTab == 1 {
+                    liveTabView
+                } else if activeTab == 2 {
                     watchlistTabView
                 } else {
                     localVideoTabView
@@ -37,8 +53,13 @@ struct VideoCinemaView: View {
         .sheet(isPresented: $showSitePicker) { sitePickerSheet }
         .sheet(isPresented: $showImportSheet) { importVideoSheet }
         .fullScreenCover(item: $selectedVideo) { item in
-            VideoDetailAndPlayerView(item: item)
-                .environmentObject(vm)
+            VideoDetailAndPlayerView(item: item, onQuickSearchTitle: { title in
+                selectedVideo = nil
+                vm.videoSearchQuery = title
+                vm.searchVideos(title)
+                onOpenVideoSearch()
+            })
+            .environmentObject(vm)
         }
         .fileImporter(
             isPresented: $showLocalVideoImporter,
@@ -113,8 +134,9 @@ struct VideoCinemaView: View {
     private var segmentBar: some View {
         HStack(spacing: 4) {
             segmentPill("片库", index: 0)
-            segmentPill("追番 \(vm.videoWatchlist.count)", index: 1)
-            segmentPill("本地 \(vm.localVideos.count)", index: 2)
+            segmentPill("直播 \(vm.liveVideoSources.count)", index: 1)
+            segmentPill("追番 \(vm.videoWatchlist.count)", index: 2)
+            segmentPill("本地 \(vm.localVideos.count)", index: 3)
         }
         .padding(3)
         .background(palette.surface)
@@ -323,6 +345,123 @@ struct VideoCinemaView: View {
         .buttonStyle(.plain)
     }
 
+    // MARK: - 独立直播标签页（对齐 Android 直播源与 group-title 分组切换）
+
+    private var liveTabView: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if vm.liveVideoSources.isEmpty {
+                    ArchiveEmptyCard(
+                        icon: "antenna.radiowaves.left.and.right",
+                        title: "尚未导入直播源",
+                        subtitle: "导入饭太硬、双龙或 M3U 直播链接后，虎牙一起看、斗鱼电影、B站直播与央卫电视直播会自动归集在这里。",
+                        actionTitle: "一键导入配置",
+                        palette: palette
+                    ) { showImportSheet = true }
+                    .padding(16)
+                } else {
+                    // 直播源快速切换横排
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(vm.liveVideoSources) { src in
+                                ArchiveChip(
+                                    title: src.name,
+                                    selected: src.id == vm.activeLiveSourceId,
+                                    palette: palette
+                                ) {
+                                    vm.selectLiveSource(src)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+
+                    // M3U group-title 分组胶囊条（如 热门电影 / 星爷 / 央视 / 卫视）
+                    if !vm.liveCategories.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 7) {
+                                ArchiveChip(
+                                    title: "推荐频道",
+                                    selected: vm.activeLiveCategoryId.isEmpty,
+                                    palette: palette
+                                ) { vm.selectLiveCategory("") }
+                                ForEach(vm.liveCategories) { cat in
+                                    ArchiveChip(
+                                        title: cat.name,
+                                        selected: vm.activeLiveCategoryId == cat.id,
+                                        palette: palette
+                                    ) { vm.selectLiveCategory(cat.id) }
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                    }
+
+                    if vm.isLoadingLive && vm.liveFeed.isEmpty {
+                        VStack(spacing: 10) {
+                            ProgressView().tint(palette.inkPrimary)
+                            Text("正在加载直播频道列表...")
+                                .font(.system(size: 13))
+                                .foregroundColor(palette.inkMuted)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 60)
+                    } else if let err = vm.liveError, vm.liveFeed.isEmpty {
+                        ArchiveEmptyCard(
+                            icon: "exclamationmark.triangle",
+                            title: "当前直播源未能加载",
+                            subtitle: err,
+                            actionTitle: "重试",
+                            palette: palette
+                        ) { vm.loadLiveFeed() }
+                        .padding(.horizontal, 16)
+                    } else {
+                        let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+                        LazyVGrid(columns: cols, spacing: 10) {
+                            ForEach(vm.liveFeed) { ch in
+                                Button { selectedVideo = ch } label: {
+                                    HStack(spacing: 10) {
+                                        ArchiveCoverView(
+                                            urlString: ch.posterUrl,
+                                            referer: nil,
+                                            title: ch.title,
+                                            code: "LIVE",
+                                            badge: "TV",
+                                            palette: palette,
+                                            aspectRatio: 1.0,
+                                            cornerRadius: 8
+                                        )
+                                        .frame(width: 44)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(ch.title)
+                                                .font(.system(size: 13.5, weight: .semibold))
+                                                .foregroundColor(palette.inkPrimary)
+                                                .lineLimit(1)
+                                            Text(ch.status)
+                                                .font(.system(size: 11))
+                                                .foregroundColor(palette.inkMuted)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(10)
+                                    .background(palette.surface)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
+                Color.clear.frame(height: 92)
+            }
+            .padding(.top, 4)
+        }
+        .refreshable { vm.loadLiveFeed() }
+    }
+
     private var watchlistTabView: some View {
         ScrollView {
             if vm.videoWatchlist.isEmpty {
@@ -406,51 +545,97 @@ struct VideoCinemaView: View {
 
     private var sitePickerSheet: some View {
         NavigationStack {
-            List {
-                ForEach(vm.videoSources) { src in
-                    Button {
-                        vm.selectVideoSource(src)
-                        showSitePicker = false
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(src.name)
-                                        .font(.system(size: 15, weight: .medium))
-                                        .foregroundColor(palette.inkPrimary)
-                                    Text(src.kind.badgeLabel)
-                                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                        .foregroundColor(palette.inkSecondary)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1.5)
-                                        .background(palette.surfaceSubtle)
-                                        .clipShape(Capsule())
-                                }
-                                Text(src.notes)
-                                    .font(.system(size: 11.5))
-                                    .foregroundColor(palette.inkMuted)
-                            }
-                            Spacer()
-                            if src.id == vm.activeVideoSourceId {
-                                Image(systemName: "checkmark")
-                                    .foregroundColor(palette.statusOk)
-                            }
-                        }
-                    }
-                    .swipeActions(edge: .trailing) {
-                        Button(role: .destructive) { vm.deleteVideoSource(src.id) } label: {
-                            Label("删除", systemImage: "trash")
+            VStack(spacing: 0) {
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 13.5))
+                        .foregroundColor(palette.inkMuted)
+                    TextField("搜索影视 / 直播站点名称或类型", text: $sitePickerQuery)
+                        .font(.system(size: 14))
+                        .textInputAutocapitalization(.never)
+                        .disableAutocorrection(true)
+                    if !sitePickerQuery.isEmpty {
+                        Button { sitePickerQuery = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundColor(palette.inkMuted)
                         }
                     }
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(palette.surfaceSubtle)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 8)
+
+                Picker("", selection: $sitePickerKindFilter) {
+                    Text("全部 (\(vm.videoSources.count))").tag(0)
+                    Text("点播 (\(vm.vodVideoSources.count))").tag(1)
+                    Text("直播 (\(vm.liveVideoSources.count))").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 6)
+
+                List {
+                    ForEach(filteredSitePickerSources) { src in
+                        Button {
+                            if src.kind.isLive {
+                                vm.selectLiveSource(src)
+                                activeTab = 1
+                            } else {
+                                vm.selectVideoSource(src)
+                                activeTab = 0
+                            }
+                            showSitePicker = false
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(src.name)
+                                            .font(.system(size: 15, weight: .medium))
+                                            .foregroundColor(palette.inkPrimary)
+                                        Text(src.kind.badgeLabel)
+                                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                            .foregroundColor(palette.inkSecondary)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1.5)
+                                            .background(palette.surfaceSubtle)
+                                            .clipShape(Capsule())
+                                    }
+                                    Text(src.notes)
+                                        .font(.system(size: 11.5))
+                                        .foregroundColor(palette.inkMuted)
+                                }
+                                Spacer()
+                                if src.id == vm.activeVideoSourceId || src.id == vm.activeLiveSourceId {
+                                    Image(systemName: "checkmark")
+                                        .foregroundColor(palette.statusOk)
+                                }
+                            }
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) { vm.deleteVideoSource(src.id) } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+                .listStyle(.plain)
             }
-            .navigationTitle("切换影视站点 (\(vm.videoSources.count))")
+            .navigationTitle("影视与直播源 (\(vm.videoSources.count))")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Button("导入") {
                         showSitePicker = false
                         showImportSheet = true
+                    }
+                    if !vm.videoSources.isEmpty {
+                        Button("清空", role: .destructive) {
+                            vm.clearAllVideoSources()
+                        }
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -728,6 +913,7 @@ private struct AirPlayButtonView: UIViewRepresentable {
 struct VideoDetailAndPlayerView: View {
     @EnvironmentObject var vm: ArchiveViewModel
     let item: VideoItem
+    var onQuickSearchTitle: ((String) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @StateObject private var ctrl = FlagshipPlayerController()
@@ -750,8 +936,9 @@ struct VideoDetailAndPlayerView: View {
     @State private var dragMode: Int = 0 // 0=none, 1=seek, 2=brightness, 3=volume
     @State private var showFullscreenEpisodeDrawer = false
 
-    init(item: VideoItem) {
+    init(item: VideoItem, onQuickSearchTitle: ((String) -> Void)? = nil) {
         self.item = item
+        self.onQuickSearchTitle = onQuickSearchTitle
         self._detailItem = State(initialValue: item)
     }
 
@@ -902,12 +1089,21 @@ struct VideoDetailAndPlayerView: View {
                         .padding(.horizontal, 16)
                     } else if let err = detailError, currentGroupEpisodes.isEmpty {
                         ArchiveEmptyCard(
-                            icon: "exclamationmark.triangle",
-                            title: "剧集解析未成功",
-                            subtitle: err,
-                            actionTitle: "重试",
+                            icon: onQuickSearchTitle != nil ? "magnifyingglass.circle" : "exclamationmark.triangle",
+                            title: vm.videoSources.first(where: { $0.id == detailItem.sourceId })?.kind == .doubanHot ? "豆瓣热播推荐片单" : "剧集解析未成功",
+                            subtitle: vm.videoSources.first(where: { $0.id == detailItem.sourceId })?.kind == .doubanHot
+                                ? "点击下方按钮直接在所有已装影视与 B站站点中搜索《\(detailItem.title)》立即放映。"
+                                : err,
+                            actionTitle: onQuickSearchTitle != nil ? "全网搜片播放" : "重试",
                             palette: palette
-                        ) { loadEpisodesAndAutoPlay() }
+                        ) {
+                            if let quick = onQuickSearchTitle {
+                                ctrl.stop()
+                                quick(detailItem.title)
+                            } else {
+                                loadEpisodesAndAutoPlay()
+                            }
+                        }
                         .padding(.horizontal, 16)
                     } else if !currentGroupEpisodes.isEmpty {
                         HStack {

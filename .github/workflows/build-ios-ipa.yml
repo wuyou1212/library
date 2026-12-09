@@ -3,6 +3,10 @@ name: Build & Release 图书馆 (iOS + Android)
 on:
   workflow_dispatch:
     inputs:
+      platform:
+        description: '构建平台 (ios / android / all)'
+        required: false
+        default: 'ios'
       release_notes:
         description: '本次更新说明（留空则自动读取最新提交日志）'
         required: false
@@ -15,8 +19,54 @@ permissions:
   contents: write
 
 jobs:
+  detect-changes:
+    name: Detect Platforms to Build
+    runs-on: ubuntu-latest
+    outputs:
+      run_ios: ${{ steps.filter.outputs.run_ios }}
+      run_android: ${{ steps.filter.outputs.run_android }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Decide which platforms changed
+        id: filter
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            P="${{ github.event.inputs.platform }}"
+            if [ "$P" = "ios" ]; then
+              echo "run_ios=true" >> "$GITHUB_OUTPUT"
+              echo "run_android=false" >> "$GITHUB_OUTPUT"
+            elif [ "$P" = "android" ]; then
+              echo "run_ios=false" >> "$GITHUB_OUTPUT"
+              echo "run_android=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "run_ios=true" >> "$GITHUB_OUTPUT"
+              echo "run_android=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            CHANGED=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || echo "ios app")
+            echo "Changed files:"
+            echo "$CHANGED"
+            if echo "$CHANGED" | grep -qE '^(ios/|\.github/)'; then
+              echo "run_ios=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "run_ios=false" >> "$GITHUB_OUTPUT"
+            fi
+            if echo "$CHANGED" | grep -qE '^(app/|gradle/|build\.gradle\.kts|settings\.gradle\.kts)'; then
+              echo "run_android=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "run_android=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
   build-ios:
     name: Build iOS IPA (macOS)
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.run_ios == 'true'
     runs-on: macos-15
     outputs:
       ios_version: ${{ steps.meta.outputs.version }}
@@ -33,9 +83,8 @@ jobs:
         run: |
           IOS_VER=$(grep -E 'MARKETING_VERSION:' ios/project.yml | head -n 1 | sed -E 's/.*"(.*)".*/\1/')
           IOS_BUILD=$(grep -E 'CURRENT_PROJECT_VERSION:' ios/project.yml | head -n 1 | awk '{print $2}')
-          echo "version=${IOS_VER:-1.1.0}" >> "$GITHUB_OUTPUT"
-          echo "build=${IOS_BUILD:-2}" >> "$GITHUB_OUTPUT"
-          echo "iOS Version: ${IOS_VER:-1.1.0} (Build ${IOS_BUILD:-2})"
+          echo "version=${IOS_VER:-1.2.0}" >> "$GITHUB_OUTPUT"
+          echo "build=${IOS_BUILD:-3}" >> "$GITHUB_OUTPUT"
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -94,9 +143,10 @@ jobs:
 
   build-android:
     name: Build Android APK (Ubuntu)
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.run_android == 'true'
     runs-on: ubuntu-latest
     outputs:
-      has_android: ${{ steps.check.outputs.has_android }}
       android_version: ${{ steps.meta.outputs.version }}
       android_code: ${{ steps.meta.outputs.code }}
       apk_name: ${{ steps.pkg.outputs.apk_name }}
@@ -106,18 +156,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check if Android sources exist in repo
-        id: check
-        run: |
-          if [ -f "app/build.gradle.kts" ] && [ -f "gradlew" ]; then
-            echo "has_android=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_android=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Extract Android version metadata
         id: meta
-        if: steps.check.outputs.has_android == 'true'
         run: |
           AND_VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"(.*)".*/\1/')
           AND_CODE=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/[^0-9]//g')
@@ -125,14 +165,12 @@ jobs:
           echo "code=${AND_CODE:-14}" >> "$GITHUB_OUTPUT"
 
       - name: Setup JDK 17
-        if: steps.check.outputs.has_android == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
       - name: Build Android Debug APK
-        if: steps.check.outputs.has_android == 'true'
         run: |
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
@@ -143,7 +181,6 @@ jobs:
 
       - name: Prepare APK artifact
         id: pkg
-        if: steps.check.outputs.has_android == 'true'
         run: |
           APK_NAME="LibraryArchive-Android-v${{ steps.meta.outputs.version }}.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
@@ -153,7 +190,6 @@ jobs:
           ls -lh "$APK_NAME"
 
       - name: Upload Android APK Artifact
-        if: steps.check.outputs.has_android == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: LibraryArchive-Android-APK
@@ -170,27 +206,37 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download built iOS IPA
+      - name: Preserve existing platform asset from previous 'latest' Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p prev_release release_assets
+          gh release download latest --dir prev_release 2>/dev/null || true
+          ls -la prev_release || true
+
+      - name: Download newly built iOS IPA
         if: needs.build-ios.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: LibraryArchive-iOS-IPA
           path: release_assets
 
-      - name: Download built Android APK
-        if: needs.build-android.result == 'success' && needs.build-android.outputs.has_android == 'true'
+      - name: Download newly built Android APK
+        if: needs.build-android.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: LibraryArchive-Android-APK
           path: release_assets
 
-      - name: Generate update_manifest.json & altstore_source.json
+      - name: Merge preserved platform binaries & generate update_manifest.json
         env:
           REPO: ${{ github.repository }}
+          IOS_BUILT: ${{ needs.build-ios.result }}
           IOS_VER: ${{ needs.build-ios.outputs.ios_version }}
           IOS_BUILD: ${{ needs.build-ios.outputs.ios_build }}
           IPA_NAME: ${{ needs.build-ios.outputs.ipa_name }}
           IPA_SIZE: ${{ needs.build-ios.outputs.ipa_size }}
+          AND_BUILT: ${{ needs.build-android.result }}
           AND_VER: ${{ needs.build-android.outputs.android_version }}
           AND_CODE: ${{ needs.build-android.outputs.android_code }}
           APK_NAME: ${{ needs.build-android.outputs.apk_name }}
@@ -198,7 +244,7 @@ jobs:
           CUSTOM_NOTES: ${{ github.event.inputs.release_notes }}
         run: |
           python3 - << 'PYEOF'
-          import datetime, json, os, subprocess
+          import datetime, glob, json, os, shutil, subprocess
 
           repo = os.environ["REPO"]
           now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -207,42 +253,71 @@ jobs:
           if not notes:
               notes = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], text=True).strip()
 
-          ios_ver = os.environ.get("IOS_VER") or "1.1.0"
-          ios_build = int(os.environ.get("IOS_BUILD") or "2")
-          ipa_name = os.environ.get("IPA_NAME") or f"LibraryArchive-iOS-v{ios_ver}.ipa"
-          ipa_size = int(os.environ.get("IPA_SIZE") or "0")
+          prev_manifest = {}
+          prev_m_path = "prev_release/update_manifest.json"
+          if os.path.exists(prev_m_path):
+              try:
+                  prev_manifest = json.load(open(prev_m_path, encoding="utf-8"))
+              except Exception:
+                  pass
 
-          and_ver = os.environ.get("AND_VER") or "2.6.0"
-          and_code = int(os.environ.get("AND_CODE") or "14")
-          apk_name = os.environ.get("APK_NAME") or f"LibraryArchive-Android-v{and_ver}.apk"
-          apk_size = int(os.environ.get("APK_SIZE") or "0")
+          # 如果本次未编译 Android，保留上一版 APK 与 manifest 数据
+          if os.environ.get("AND_BUILT") == "success":
+              and_ver = os.environ.get("AND_VER") or "2.6.0"
+              and_code = int(os.environ.get("AND_CODE") or "14")
+              apk_name = os.environ.get("APK_NAME") or f"LibraryArchive-Android-v{and_ver}.apk"
+              apk_size = int(os.environ.get("APK_SIZE") or "0")
+              and_info = {
+                  "versionName": and_ver,
+                  "versionCode": and_code,
+                  "downloadUrl": f"https://github.com/{repo}/releases/download/latest/{apk_name}",
+                  "sizeBytes": apk_size,
+                  "notes": notes,
+              }
+          else:
+              for old_apk in glob.glob("prev_release/*.apk"):
+                  shutil.copy2(old_apk, os.path.join("release_assets", os.path.basename(old_apk)))
+              and_info = prev_manifest.get("android") or {
+                  "versionName": "2.6.0",
+                  "versionCode": 14,
+                  "downloadUrl": "",
+                  "sizeBytes": 0,
+                  "notes": "",
+              }
 
-          ipa_url = f"https://github.com/{repo}/releases/download/latest/{ipa_name}"
-          apk_url = f"https://github.com/{repo}/releases/download/latest/{apk_name}"
+          # 如果本次未编译 iOS，保留上一版 IPA 与 manifest 数据
+          if os.environ.get("IOS_BUILT") == "success":
+              ios_ver = os.environ.get("IOS_VER") or "1.2.0"
+              ios_build = int(os.environ.get("IOS_BUILD") or "3")
+              ipa_name = os.environ.get("IPA_NAME") or f"LibraryArchive-iOS-v{ios_ver}.ipa"
+              ipa_size = int(os.environ.get("IPA_SIZE") or "0")
+              ios_info = {
+                  "versionName": ios_ver,
+                  "buildNumber": ios_build,
+                  "downloadUrl": f"https://github.com/{repo}/releases/download/latest/{ipa_name}",
+                  "sizeBytes": ipa_size,
+                  "notes": notes,
+              }
+          else:
+              for old_ipa in glob.glob("prev_release/*.ipa"):
+                  shutil.copy2(old_ipa, os.path.join("release_assets", os.path.basename(old_ipa)))
+              ios_info = prev_manifest.get("ios") or {
+                  "versionName": "1.2.0",
+                  "buildNumber": 3,
+                  "downloadUrl": "",
+                  "sizeBytes": 0,
+                  "notes": "",
+              }
 
           manifest = {
               "repo": repo,
               "updatedAt": now_iso,
-              "android": {
-                  "versionName": and_ver,
-                  "versionCode": and_code,
-                  "downloadUrl": apk_url if apk_size > 0 else "",
-                  "sizeBytes": apk_size,
-                  "notes": notes,
-              },
-              "ios": {
-                  "versionName": ios_ver,
-                  "buildNumber": ios_build,
-                  "downloadUrl": ipa_url if ipa_size > 0 else "",
-                  "sizeBytes": ipa_size,
-                  "notes": notes,
-              },
+              "android": and_info,
+              "ios": ios_info,
           }
-          os.makedirs("release_assets", exist_ok=True)
           with open("release_assets/update_manifest.json", "w", encoding="utf-8") as f:
               json.dump(manifest, f, ensure_ascii=False, indent=2)
 
-          # 生成 SideStore / AltStore 兼容订阅源 JSON
           altstore = {
               "name": "图书馆 (Library Archive)",
               "identifier": "com.sujuan.archive.source",
@@ -253,16 +328,16 @@ jobs:
                       "bundleIdentifier": "com.sujuan.archive.ios",
                       "developerName": "Library Archive",
                       "subtitle": "Legado 书源阅读 + 影视放映室",
-                      "localizedDescription": "纯净无预装演示数据的本地小说、漫画与影视工具，支持 Legado JSON 书源、JS 规则与苹果 CMS / TVBox / 直播源。",
+                      "localizedDescription": "纯净无预装演示数据的本地小说、漫画与影视工具，支持 Legado JSON 书源、JS 规则、主流精品源库与双龙/饭太硬/B站/豆瓣/直播源。",
                       "iconURL": f"https://raw.githubusercontent.com/{repo}/main/ios/LibraryArchive/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
                       "tintColor": "181816",
                       "versions": [
                           {
-                              "version": ios_ver,
+                              "version": ios_info["versionName"],
                               "date": now_date,
-                              "localizedDescription": notes,
-                              "downloadURL": ipa_url,
-                              "size": ipa_size,
+                              "localizedDescription": ios_info.get("notes") or notes,
+                              "downloadURL": ios_info["downloadUrl"],
+                              "size": ios_info.get("sizeBytes", 0),
                               "minOSVersion": "16.0",
                           }
                       ],
@@ -272,23 +347,27 @@ jobs:
           with open("release_assets/altstore_source.json", "w", encoding="utf-8") as f:
               json.dump(altstore, f, ensure_ascii=False, indent=2)
 
+          title = f"图书馆 最新版 (iOS v{ios_info['versionName']} / Android v{and_info['versionName']})"
+          with open("/tmp/release_title.txt", "w", encoding="utf-8") as f:
+              f.write(title)
           with open("/tmp/release_body.md", "w", encoding="utf-8") as f:
-              f.write(f"## 图书馆 最新云端构建 ({now_date})\n\n")
-              f.write(f"**更新说明**：{notes}\n\n")
-              if ipa_size > 0:
-                  f.write(f"- **苹果 iOS 版 (`v{ios_ver}` Build {ios_build})**：直接点击下方 `{ipa_name}` 下载（无需登录、无需解压 `.zip`）\n")
-              if apk_size > 0:
-                  f.write(f"- **安卓 Android 版 (`v{and_ver}` Build {and_code})**：直接点击下方 `{apk_name}` 下载，或在 App「我的 → 检查软件更新」一键自动覆盖更新\n")
+              f.write(f"## {title} ({now_date})\n\n")
+              f.write(f"**本次更新说明**：{notes}\n\n")
+              if ios_info.get("downloadUrl"):
+                  f.write(f"- **苹果 iOS 版 (`v{ios_info['versionName']}` Build {ios_info['buildNumber']})**：直接点击下方 `.ipa` 下载（免登录、免解压 `.zip`）\n")
+              if and_info.get("downloadUrl"):
+                  f.write(f"- **安卓 Android 版 (`v{and_info['versionName']}` Build {and_info['versionCode']})**：直接点击下方 `.apk` 下载或在应用内一键检查更新\n")
           PYEOF
 
-      - name: Publish rolling 'latest' GitHub Release (Direct Download, No Login Required)
+      - name: Publish rolling 'latest' GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          TITLE=$(cat /tmp/release_title.txt)
           gh release delete latest --yes 2>/dev/null || true
           git tag -f latest
           git push origin -f refs/tags/latest
           gh release create latest release_assets/* \
-            --title "图书馆 最新版 (iOS v${{ needs.build-ios.outputs.ios_version }} / Android v${{ needs.build-android.outputs.android_version }})" \
+            --title "$TITLE" \
             --notes-file /tmp/release_body.md \
             --latest

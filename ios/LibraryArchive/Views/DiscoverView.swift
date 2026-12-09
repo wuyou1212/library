@@ -1,6 +1,9 @@
 import SwiftUI
 
-/// 文库首页：小说与漫画彻底独立双频道 + 展架/书源广场双视图 + 书源广场原生左滑删除
+/// 文库首页（与 Android v2.5/v2.6 1:1 对齐）：
+/// - 顶部「小说｜漫画」彻底独立双频道；
+/// - 展架：书源切换弹窗支持按名称/分组/域名实时搜索 + 「01 / 精选档案书盒横滑画廊」+「02 / 全部书目」；
+/// - 书源广场：支持搜索框 + 分组下拉筛选 + 手风琴分类展开 + iOS 原生左滑删除。
 struct DiscoverView: View {
     @EnvironmentObject var vm: ArchiveViewModel
     let onOpenBook: (BookItem) -> Void
@@ -8,11 +11,44 @@ struct DiscoverView: View {
     let onOpenSourceManager: () -> Void
 
     @State private var showSourcePicker = false
+    @State private var sourcePickerQuery = ""
+    @State private var plazaFilterQuery = ""
+    @State private var plazaGroupFilter = "全部分组"
     @State private var expandedPlazaSourceUrl: String? = nil
 
     private var palette: ArchivePalette { vm.palette }
     private var channelState: DiscoverChannelState { vm.activeDiscoverState }
     private var channelSources: [LegadoBookSource] { vm.exploreSources(for: vm.discoverChannel) }
+
+    private var filteredPickerSources: [LegadoBookSource] {
+        let q = sourcePickerQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.isEmpty { return channelSources }
+        return channelSources.filter {
+            $0.bookSourceName.localizedCaseInsensitiveContains(q)
+                || $0.displayGroup.localizedCaseInsensitiveContains(q)
+                || $0.bookSourceUrl.localizedCaseInsensitiveContains(q)
+        }
+    }
+
+    private var plazaGroups: [String] {
+        var set = Set<String>()
+        for src in channelSources {
+            for g in src.groupsList { set.insert(g) }
+        }
+        return ["全部分组"] + set.sorted()
+    }
+
+    private var filteredPlazaSources: [LegadoBookSource] {
+        let q = plazaFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return channelSources.filter { src in
+            let gOk = plazaGroupFilter == "全部分组" || src.groupsList.contains(plazaGroupFilter) || src.displayGroup == plazaGroupFilter
+            let qOk = q.isEmpty
+                || src.bookSourceName.localizedCaseInsensitiveContains(q)
+                || src.displayGroup.localizedCaseInsensitiveContains(q)
+                || src.bookSourceUrl.localizedCaseInsensitiveContains(q)
+            return gOk && qOk
+        }
+    }
 
     var body: some View {
         ArchiveGridBackground(palette: palette, showGrid: vm.settings.showShelfGridLines) {
@@ -30,9 +66,12 @@ struct DiscoverView: View {
         .sheet(isPresented: $showSourcePicker) {
             sourcePickerSheet
         }
+        .onChange(of: vm.discoverChannel) { _ in
+            plazaGroupFilter = "全部分组"
+        }
     }
 
-    // MARK: - 顶栏
+    // MARK: - 顶栏（对齐 Android 品牌头 + 快捷搜书/书源管理按钮）
 
     private var topHeaderBar: some View {
         HStack(spacing: 10) {
@@ -40,7 +79,7 @@ struct DiscoverView: View {
                 Text("文库")
                     .font(.system(size: 24, weight: .bold))
                     .foregroundColor(palette.inkPrimary)
-                Text(vm.discoverChannel == .novel ? "NOVEL ARCHIVE" : "COMIC ARCHIVE")
+                Text(vm.discoverChannel == .novel ? "NOVEL ARCHIVE · 小说展架" : "COMIC ARCHIVE · 漫画展架")
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundColor(palette.inkMuted)
             }
@@ -71,11 +110,10 @@ struct DiscoverView: View {
         .padding(.bottom, 8)
     }
 
-    // MARK: - 小说 | 漫画独立双频道 + 展架 | 广场切换
+    // MARK: - 小说 | 漫画独立双频道 + 展架 | 书源广场切换
 
     private var channelAndModeStrip: some View {
         HStack(spacing: 10) {
-            // 小说 / 漫画独立频道切换（绝不互相干扰）
             HStack(spacing: 4) {
                 ForEach(MediaType.allCases) { media in
                     let isSelected = vm.discoverChannel == media
@@ -107,7 +145,6 @@ struct DiscoverView: View {
 
             Spacer()
 
-            // 展架 / 书源广场切换
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     vm.discoverPlazaMode.toggle()
@@ -132,7 +169,7 @@ struct DiscoverView: View {
         .padding(.bottom, 10)
     }
 
-    // MARK: - 展架模式（独立记住小说/漫画上次选择的书源与分类）
+    // MARK: - 展架模式（含 Android 同款精选档案书盒横滑 + 网格/列表切换）
 
     private var shelfShowcaseContent: some View {
         ScrollView {
@@ -141,7 +178,7 @@ struct DiscoverView: View {
                     ArchiveEmptyCard(
                         icon: vm.discoverChannel == .novel ? "books.vertical" : "sparkles.rectangle.stack",
                         title: "尚未导入\(vm.discoverChannel.label)发现书源",
-                        subtitle: "小说与漫画文库相互独立互不干涉。前往书源管理导入 Legado JSON 书源后，即可按分类浏览对应频道。",
+                        subtitle: "小说与漫画文库相互独立互不干涉。前往「书源管理 → 主流精品源库」可一键订阅热门小说与漫画合集。",
                         actionTitle: "前往书源管理",
                         palette: palette,
                         action: onOpenSourceManager
@@ -151,7 +188,10 @@ struct DiscoverView: View {
                 } else {
                     // 当前选定书源胶囊 + 刷新 + 视图切换
                     HStack(spacing: 8) {
-                        Button { showSourcePicker = true } label: {
+                        Button {
+                            sourcePickerQuery = ""
+                            showSourcePicker = true
+                        } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "globe")
                                     .font(.system(size: 12))
@@ -215,11 +255,9 @@ struct DiscoverView: View {
                         }
                     }
 
-                    // 加载态 / 错误态 / 书籍列表
                     if channelState.isLoading && channelState.books.isEmpty {
                         VStack(spacing: 12) {
-                            ProgressView()
-                                .tint(palette.inkPrimary)
+                            ProgressView().tint(palette.inkPrimary)
                             Text("正在从「\(channelState.sourceName)」拉取\(vm.discoverChannel.label)书目...")
                                 .font(.system(size: 13))
                                 .foregroundColor(palette.inkMuted)
@@ -238,6 +276,41 @@ struct DiscoverView: View {
                         }
                         .padding(.horizontal, 16)
                     } else {
+                        // 01 / 精选立式档案书盒横滑画廊（对齐 Android 招牌 3D 书盒视觉）
+                        if channelState.books.count >= 3 {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Text("01 / 精选书盒")
+                                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                        .foregroundColor(palette.inkMuted)
+                                    Spacer()
+                                    Text(channelState.activeCategoryTitle)
+                                        .font(.system(size: 11.5))
+                                        .foregroundColor(palette.inkMuted)
+                                }
+                                .padding(.horizontal, 16)
+
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 12) {
+                                        ForEach(channelState.books.prefix(6)) { book in
+                                            archiveCaseBookCard(book)
+                                        }
+                                    }
+                                    .padding(.horizontal, 16)
+                                }
+                            }
+                        }
+
+                        // 02 / 全部书目
+                        HStack {
+                            Text("02 / 全部书目 (\(channelState.books.count))")
+                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                .foregroundColor(palette.inkMuted)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 2)
+
                         if vm.discoverViewMode == .grid {
                             let cols = [
                                 GridItem(.flexible(), spacing: 12),
@@ -245,28 +318,20 @@ struct DiscoverView: View {
                                 GridItem(.flexible(), spacing: 12)
                             ]
                             LazyVGrid(columns: cols, spacing: 16) {
-                                ForEach(channelState.books) { book in
-                                    bookGridTile(book)
-                                }
+                                ForEach(channelState.books) { book in bookGridTile(book) }
                             }
                             .padding(.horizontal, 16)
                         } else {
                             LazyVStack(spacing: 10) {
-                                ForEach(channelState.books) { book in
-                                    bookListRow(book)
-                                }
+                                ForEach(channelState.books) { book in bookListRow(book) }
                             }
                             .padding(.horizontal, 16)
                         }
 
                         if channelState.hasMore {
-                            Button {
-                                vm.loadMoreActiveDiscover()
-                            } label: {
+                            Button { vm.loadMoreActiveDiscover() } label: {
                                 HStack(spacing: 6) {
-                                    if channelState.isLoading {
-                                        ProgressView().scaleEffect(0.8)
-                                    }
+                                    if channelState.isLoading { ProgressView().scaleEffect(0.8) }
                                     Text(channelState.isLoading ? "加载中..." : "加载下一页")
                                         .font(.system(size: 13, weight: .medium))
                                 }
@@ -275,17 +340,12 @@ struct DiscoverView: View {
                                 .padding(.vertical, 11)
                                 .background(palette.surface)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(palette.hairline, lineWidth: 0.8)
-                                )
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
                             }
                             .padding(.horizontal, 16)
                         }
                     }
                 }
-
-                // 避让底部液态玻璃导航栏
                 Color.clear.frame(height: 92)
             }
             .padding(.top, 4)
@@ -293,26 +353,130 @@ struct DiscoverView: View {
         .refreshable { vm.refreshActiveDiscover() }
     }
 
-    // MARK: - 书源广场（iOS 原生左滑删除 + 手风琴分类展开）
+    /// 档案立式书盒精装卡（带书脊立体边缘 + 编目编号）
+    private func archiveCaseBookCard(_ book: BookItem) -> some View {
+        Button { onOpenBook(book) } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 0) {
+                    // 左侧书脊厚度条
+                    Rectangle()
+                        .fill(palette.surfaceSubtle)
+                        .frame(width: 7)
+                        .overlay(Rectangle().frame(width: 0.7).foregroundColor(palette.borderStrong), alignment: .trailing)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(book.mediaType.codePrefix)
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .foregroundColor(palette.inkMuted)
+                            Spacer()
+                            Text(book.catalogCode)
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundColor(palette.inkMuted)
+                        }
+                        ArchiveCoverView(
+                            urlString: book.coverUrl,
+                            referer: book.coverReferer,
+                            title: book.title,
+                            code: book.catalogCode,
+                            badge: book.mediaType.codePrefix,
+                            palette: palette,
+                            aspectRatio: 0.74,
+                            cornerRadius: 6
+                        )
+                        Text(book.title)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(palette.inkPrimary)
+                            .lineLimit(1)
+                        Text(book.author)
+                            .font(.system(size: 11))
+                            .foregroundColor(palette.inkMuted)
+                            .lineLimit(1)
+                    }
+                    .padding(9)
+                    .background(palette.surfaceRaised)
+                }
+                .frame(width: 138)
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(palette.borderStrong, lineWidth: 0.8))
+                .shadow(color: Color.black.opacity(vm.isDarkTheme ? 0.25 : 0.05), radius: 5, y: 2)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 书源广场（对齐 Android 搜索条 + 分组筛选 + 手风琴分类 + 原生左滑删除）
 
     private var plazaContent: some View {
-        Group {
-            if channelSources.isEmpty {
+        VStack(spacing: 8) {
+            if !channelSources.isEmpty {
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 13))
+                            .foregroundColor(palette.inkMuted)
+                        TextField("筛选文库书源（名称 / 分组 / 域名）", text: $plazaFilterQuery)
+                            .font(.system(size: 13.5))
+                            .textInputAutocapitalization(.never)
+                            .disableAutocorrection(true)
+                        if !plazaFilterQuery.isEmpty {
+                            Button { plazaFilterQuery = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundColor(palette.inkMuted)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(palette.surface)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.8))
+
+                    Menu {
+                        ForEach(plazaGroups, id: \.self) { g in
+                            Button(g) { plazaGroupFilter = g }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "line.3.horizontal.decrease.circle")
+                                .font(.system(size: 14))
+                            if plazaGroupFilter != "全部分组" {
+                                Text(plazaGroupFilter)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .foregroundColor(palette.inkPrimary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(palette.surface)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.8))
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+
+            if filteredPlazaSources.isEmpty {
                 ScrollView {
                     ArchiveEmptyCard(
                         icon: "tray",
-                        title: "当前频道暂无发现书源",
-                        subtitle: "在书源广场可按书源展开所有分类，向左滑动书源行可快速删除该书源。",
-                        actionTitle: "去书源管理导入",
-                        palette: palette,
-                        action: onOpenSourceManager
-                    )
+                        title: channelSources.isEmpty ? "当前频道暂无发现书源" : "没有匹配「\(plazaFilterQuery)」的书源",
+                        subtitle: channelSources.isEmpty
+                            ? "在书源广场可按书源展开所有分类，向左滑动书源行可快速删除该书源。"
+                            : "清空筛选词或切换分组可查看全部 \(channelSources.count) 个发现书源。",
+                        actionTitle: channelSources.isEmpty ? "去书源管理导入" : "重置筛选",
+                        palette: palette
+                    ) {
+                        if channelSources.isEmpty { onOpenSourceManager() }
+                        else { plazaFilterQuery = ""; plazaGroupFilter = "全部分组" }
+                    }
                     .padding(16)
                 }
             } else {
                 List {
                     Section {
-                        ForEach(channelSources) { src in
+                        ForEach(filteredPlazaSources) { src in
                             plazaSourceRow(src)
                                 .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                                 .listRowSeparator(.hidden)
@@ -326,7 +490,7 @@ struct DiscoverView: View {
                                 }
                         }
                     } footer: {
-                        Text("提示：在书源广场向左滑动任意书源即可快捷删除；点开书源分类可直达对应频道展架。")
+                        Text("共 \(filteredPlazaSources.count) 个\(vm.discoverChannel.label)发现源 · 左滑任意书源可快捷删除")
                             .font(.system(size: 11.5))
                             .foregroundColor(palette.inkMuted)
                             .padding(.bottom, 84)
@@ -399,13 +563,10 @@ struct DiscoverView: View {
         .padding(14)
         .background(palette.surface)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(palette.hairline, lineWidth: 0.8)
-        )
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
     }
 
-    // MARK: - 卡片组件与源选择抽屉
+    // MARK: - 书目行与带搜索框的书源切换抽屉（对齐 Android 版）
 
     private func bookGridTile(_ book: BookItem) -> some View {
         Button { onOpenBook(book) } label: {
@@ -478,51 +639,103 @@ struct DiscoverView: View {
             .padding(12)
             .background(palette.surface)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(palette.hairline, lineWidth: 0.8)
-            )
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
         }
         .buttonStyle(.plain)
     }
 
     private var sourcePickerSheet: some View {
         NavigationStack {
-            List {
-                ForEach(channelSources) { src in
-                    Button {
-                        vm.selectDiscoverSource(src, mediaOverride: vm.discoverChannel)
-                        showSourcePicker = false
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(src.bookSourceName)
-                                    .font(.system(size: 15, weight: .medium))
-                                    .foregroundColor(palette.inkPrimary)
-                                Text(src.displayGroup)
-                                    .font(.system(size: 12))
-                                    .foregroundColor(palette.inkMuted)
-                            }
-                            Spacer()
-                            if src.bookSourceUrl == channelState.sourceId {
-                                Image(systemName: "checkmark")
-                                    .foregroundColor(palette.statusOk)
-                                    .font(.system(size: 14, weight: .semibold))
-                            }
-                        }
-                    }
-                    .swipeActions(edge: .trailing) {
-                        Button(role: .destructive) {
-                            vm.deleteBookSource(src.bookSourceUrl)
-                        } label: {
-                            Label("删除", systemImage: "trash")
+            VStack(spacing: 0) {
+                // 实时搜索框：按书源名称 / 分组 / 域名瞬间定位
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 13.5))
+                        .foregroundColor(palette.inkMuted)
+                    TextField("搜索\(vm.discoverChannel.label)书源名称 / 分组 / 域名", text: $sourcePickerQuery)
+                        .font(.system(size: 14))
+                        .textInputAutocapitalization(.never)
+                        .disableAutocorrection(true)
+                    if !sourcePickerQuery.isEmpty {
+                        Button { sourcePickerQuery = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundColor(palette.inkMuted)
                         }
                     }
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(palette.surfaceSubtle)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+
+                HStack {
+                    Text("仅切换当前\(vm.discoverChannel.label)展架 · 匹配 \(filteredPickerSources.count) / \(channelSources.count) 个源")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(palette.inkMuted)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 6)
+
+                List {
+                    if filteredPickerSources.isEmpty {
+                        VStack(spacing: 10) {
+                            Text("未找到匹配的\(vm.discoverChannel.label)书源")
+                                .font(.system(size: 14))
+                                .foregroundColor(palette.inkMuted)
+                            Button("清除搜索词") { sourcePickerQuery = "" }
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 30)
+                        .listRowSeparator(.hidden)
+                    } else {
+                        ForEach(filteredPickerSources) { src in
+                            Button {
+                                vm.selectDiscoverSource(src, mediaOverride: vm.discoverChannel)
+                                showSourcePicker = false
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(src.bookSourceName)
+                                            .font(.system(size: 15, weight: .medium))
+                                            .foregroundColor(palette.inkPrimary)
+                                        Text("\(src.mediaType.label) · \(src.displayGroup)")
+                                            .font(.system(size: 12))
+                                            .foregroundColor(palette.inkMuted)
+                                    }
+                                    Spacer()
+                                    if src.bookSourceUrl == channelState.sourceId {
+                                        Image(systemName: "checkmark")
+                                            .foregroundColor(palette.statusOk)
+                                            .font(.system(size: 14, weight: .semibold))
+                                    }
+                                }
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) {
+                                    vm.deleteBookSource(src.bookSourceUrl)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+                .listStyle(.plain)
             }
             .navigationTitle("选择\(vm.discoverChannel.label)书源")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("管理书源") {
+                        showSourcePicker = false
+                        onOpenSourceManager()
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") { showSourcePicker = false }
                 }

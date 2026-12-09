@@ -1223,11 +1223,111 @@ final class BookSourceEngine {
         return rel
     }
 
+    /// 完整规范化含中文域名（IDN Punycode）与中文路径/Query 的网址，兼容 iOS 16/17/18 全版本
     static func normalizeUrl(_ raw: String) -> String {
         let withoutFragment = raw.components(separatedBy: "#").first ?? raw
         let trimmed = withoutFragment.trimmingCharacters(in: .whitespacesAndNewlines)
-        if URL(string: trimmed) != nil { return trimmed }
-        return trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmed
+        guard !trimmed.isEmpty else { return "" }
+
+        // 拆分 scheme://authority/path?query
+        guard let schemeRange = trimmed.range(of: "://") else {
+            return encodeNonAsciiUrlBytes(trimmed)
+        }
+        let scheme = String(trimmed[..<schemeRange.lowerBound])
+        let rest = String(trimmed[schemeRange.upperBound...])
+        let slashIdx = rest.firstIndex(of: "/")
+        let qIdx = rest.firstIndex(of: "?")
+        let authEnd = [slashIdx, qIdx].compactMap { $0 }.min() ?? rest.endIndex
+        let authority = String(rest[..<authEnd])
+        let tail = String(rest[authEnd...])
+
+        // 处理中文主机名（如 盒子迷.top -> xn--i8sz35d1yr.top）
+        let hostAndPort = authority.components(separatedBy: ":")
+        let rawHost = hostAndPort.first ?? authority
+        let encodedHost = rawHost.split(separator: ".", omittingEmptySubsequences: false).map { label -> String in
+            let s = String(label)
+            return s.unicodeScalars.allSatisfy { $0.isASCII } ? s : punycodeEncodeLabel(s)
+        }.joined(separator: ".")
+        let finalAuthority = hostAndPort.count > 1 ? "\(encodedHost):\(hostAndPort.dropFirst().joined(separator: ":"))" : encodedHost
+        let encodedTail = encodeNonAsciiUrlBytes(tail)
+        return "\(scheme)://\(finalAuthority)\(encodedTail)"
+    }
+
+    /// 仅对非 ASCII / 空格等字符做 UTF-8 百分号编码，保留合法 URL 结构和已有的 `%XX`
+    static func encodeNonAsciiUrlBytes(_ s: String) -> String {
+        var out = ""
+        out.reserveCapacity(s.count)
+        for scalar in s.unicodeScalars {
+            let v = scalar.value
+            if v > 0x20 && v < 0x7F && scalar != "\"" && scalar != "<" && scalar != ">" && scalar != "{" && scalar != "}" && scalar != "|" && scalar != "\\" && scalar != "^" && scalar != "`" {
+                out.unicodeScalars.append(scalar)
+            } else {
+                for b in String(scalar).utf8 {
+                    out += String(format: "%%%02X", b)
+                }
+            }
+        }
+        return out
+    }
+
+    /// RFC 3492 Punycode 编码单个非 ASCII 域名标签（如 `盒子迷` -> `xn--i8sz35d1yr`）
+    private static func punycodeEncodeLabel(_ input: String) -> String {
+        let base = 36, tmin = 1, tmax = 26, skew = 38, damp = 700
+        let scalars = input.lowercased().unicodeScalars.map { Int($0.value) }
+        var output: [Character] = []
+        for cp in scalars where cp < 0x80 {
+            output.append(Character(UnicodeScalar(cp)!))
+        }
+        let basicCount = output.count
+        var handled = basicCount
+        if basicCount > 0 { output.append("-") }
+
+        var n = 0x80
+        var delta = 0
+        var bias = 72
+
+        func encodeDigit(_ d: Int) -> Character {
+            let code = d < 26 ? (97 + d) : (48 + d - 26)
+            return Character(UnicodeScalar(code)!)
+        }
+
+        func adapt(_ dIn: Int, _ numPoints: Int, _ firstTime: Bool) -> Int {
+            var d = firstTime ? (dIn / damp) : (dIn >> 1)
+            d += d / numPoints
+            var k = 0
+            while d > ((base - tmin) * tmax) / 2 {
+                d /= (base - tmin)
+                k += base
+            }
+            return k + (((base - tmin + 1) * d) / (d + skew))
+        }
+
+        while handled < scalars.count {
+            let m = scalars.filter { $0 >= n }.min() ?? n
+            delta += (m - n) * (handled + 1)
+            n = m
+            for cp in scalars {
+                if cp < n { delta += 1 }
+                if cp == n {
+                    var q = delta
+                    var k = base
+                    while true {
+                        let t = k <= bias ? tmin : (k >= bias + tmax ? tmax : k - bias)
+                        if q < t { break }
+                        output.append(encodeDigit(t + (q - t) % (base - t)))
+                        q = (q - t) / (base - t)
+                        k += base
+                    }
+                    output.append(encodeDigit(q))
+                    bias = adapt(delta, handled + 1, handled == basicCount)
+                    delta = 0
+                    handled += 1
+                }
+            }
+            delta += 1
+            n += 1
+        }
+        return "xn--" + String(output)
     }
 
     /// 过滤非 ASCII / 控制字符，防止书源 URL 含 `#🎃` 等特殊标记污染 HTTP Referer 头

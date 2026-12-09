@@ -2,16 +2,16 @@ import CommonCrypto
 import Foundation
 import SwiftSoup
 
-/// 图书馆 iOS 满血影视解析引擎：
-/// - 完整支持：苹果 CMS v10 (JSON) / 苹果 CMS (XML) / TVBox T4 / csp_AppYsV2 / csp_XBPQ 网页规则爬虫 / M3U & `#genre#` 直播单；
-/// - 完整支持：TVBox 多仓 (`storeHouse` / `urls`) 递归自动展开、双龙 `/m/111.php` 镜像回退、图片隐写 `**` Base64、以及 `2423...2324` AES-128-CBC 解密；
-/// - 完整支持：防盗链 `Referer / User-Agent` 请求头透传 + 无头 `WKWebView` 播放页 `.m3u8` / `.mp4` 自动嗅探兜底。
+/// 图书馆 iOS 满血影视解析引擎（v1.2.0）：
+/// - 完整支持：苹果 CMS JSON/XML / TVBox T4 / csp_AppYsV2 / csp_XBPQ / B站原生点播 (csp_Bili / csp_BiliGuard) / 豆瓣热播 (csp_Douban / csp_DouDouGuard) / M3U & `#genre#` & JSON 直播单；
+/// - 完整支持：中文域名 IDN Punycode、双龙 `/m/111.php` 回退、TVBox 多仓 (`storeHouse`/`urls`) 展开、`**` Base64、以及 `2423...2324` AES-128-CBC 解密；
+/// - 完整支持：直播源自定义 `User-Agent` 透传（修复饭太硬虎牙/斗鱼/B站/冰茶与双龙直播）、`group-title` 自动分组、`tvg-logo` 封面提取、防盗链 Header 播放与无头 WKWebView 流嗅探。
 final class VideoSourceEngine {
     private let tlsDelegate = LenientTLSDelegate()
     private lazy var session: URLSession = {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 15
-        cfg.timeoutIntervalForResource = 25
+        cfg.timeoutIntervalForRequest = 14
+        cfg.timeoutIntervalForResource = 24
         cfg.httpCookieStorage = HTTPCookieStorage.shared
         return URLSession(configuration: cfg, delegate: tlsDelegate, delegateQueue: nil)
     }()
@@ -21,7 +21,10 @@ final class VideoSourceEngine {
         var skippedAndroidJarCount: Int
     }
 
-    // MARK: - 一键导入片源（含 TVBox 多仓递归展开 + 镜像回退）
+    // 缓存直播单完整频道列表（避免切分类重复下载 500KB M3U）
+    private var liveCache: [String: (categories: [VideoCategory], items: [VideoItem])] = [:]
+
+    // MARK: - 一键导入片源（含 TVBox 多仓展开 + 镜像回退）
 
     func importFromUrl(_ rawUrl: String, depth: Int = 0) async throws -> ImportSummary {
         guard depth <= 2 else {
@@ -34,14 +37,13 @@ final class VideoSourceEngine {
             guard let url = URL(string: cand) else { continue }
             for ua in ["okhttp/5.3.2", "okhttp/3.15", BookSourceEngine.defaultUserAgent] {
                 var req = URLRequest(url: url)
-                req.timeoutInterval = 15
+                req.timeoutInterval = 14
                 req.setValue(ua, forHTTPHeaderField: "User-Agent")
                 do {
                     let (data, resp) = try await session.data(for: req)
                     if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { continue }
                     let rawText = Self.extractTextFromRawBytes(data)
 
-                    // 检查是否为 TVBox 多仓 / 仓库列表 (`storeHouse` 或 `urls`)
                     let subRepoUrls = Self.extractSubRepoUrls(raw: rawText, baseUrl: cand)
                     if !subRepoUrls.isEmpty && depth < 2 {
                         var mergedSources: [VideoSource] = []
@@ -80,7 +82,6 @@ final class VideoSourceEngine {
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return []
         }
-        // 如果自身已经包含 sites / lives，则是单仓，不按多仓展开
         if root["sites"] != nil || root["lives"] != nil { return [] }
 
         var urls: [String] = []
@@ -122,8 +123,8 @@ final class VideoSourceEngine {
             return ImportSummary(sources: [src], skippedAndroidJarCount: 0)
         }
 
-        // 2. 苹果 CMS XML 单站接口
-        if trimmed.hasPrefix("<?xml") || trimmed.contains("<rss") && trimmed.contains("<video>") {
+        // 2. 苹果 CMS XML 单站
+        if trimmed.hasPrefix("<?xml") || (trimmed.contains("<rss") && trimmed.contains("<video>")) {
             let host = URL(string: sourceUrl)?.host ?? "XML 采集站"
             let src = VideoSource(
                 id: "xml:\(Self.stableHash(sourceUrl))",
@@ -159,9 +160,11 @@ final class VideoSourceEngine {
             return ImportSummary(sources: [src], skippedAndroidJarCount: 0)
         }
 
-        // 4. TVBox 配置（智能提取 CMS JSON / CMS XML / T4 / AppYsV2 / XBPQ / 直播源）
+        // 4. TVBox 配置全能提取（CMS JSON/XML + T4 + AppYsV2 + XBPQ + B站原生 + 豆瓣热播 + 直播单）
         var out: [VideoSource] = []
         var skippedJar = 0
+        var addedDouban = false
+
         if let sites = root["sites"] as? [[String: Any]] {
             for s in sites {
                 let key = (s["key"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -170,6 +173,7 @@ final class VideoSourceEngine {
                 let api = (s["api"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let extRaw = Self.stringifyExt(s["ext"], baseUrl: sourceUrl)
                 guard !name.isEmpty else { continue }
+                let lowApi = api.lowercased()
 
                 if type == 0 && api.hasPrefix("http") {
                     out.append(VideoSource(
@@ -180,7 +184,7 @@ final class VideoSourceEngine {
                         apiUrl: api,
                         repoUrl: sourceUrl,
                         extSpec: extRaw,
-                        notes: "TVBox XML 接口"
+                        notes: "苹果 CMS XML"
                     ))
                 } else if type == 1 && api.hasPrefix("http") {
                     out.append(VideoSource(
@@ -191,7 +195,7 @@ final class VideoSourceEngine {
                         apiUrl: api,
                         repoUrl: sourceUrl,
                         extSpec: extRaw,
-                        notes: "TVBox CMS 站点"
+                        notes: "苹果 CMS JSON"
                     ))
                 } else if type == 4 && api.hasPrefix("http") {
                     out.append(VideoSource(
@@ -204,8 +208,7 @@ final class VideoSourceEngine {
                         extSpec: extRaw,
                         notes: "TVBox T4 远程站点"
                     ))
-                } else if api.localizedCaseInsensitiveContains("csp_AppYsV2"),
-                          let extUrl = extRaw, extUrl.hasPrefix("http") {
+                } else if lowApi.contains("csp_appysv2"), let extUrl = extRaw, extUrl.hasPrefix("http") {
                     out.append(VideoSource(
                         id: "appys:\(Self.stableHash("\(key)|\(extUrl)"))",
                         name: name,
@@ -216,7 +219,7 @@ final class VideoSourceEngine {
                         extSpec: extUrl,
                         notes: "AppYsV2 原生解析"
                     ))
-                } else if (api.localizedCaseInsensitiveContains("csp_XBPQ") || api.localizedCaseInsensitiveContains("csp_XYQHiker") || api.localizedCaseInsensitiveContains("csp_XYQBiu")),
+                } else if (lowApi.contains("csp_xbpq") || lowApi.contains("csp_xyqhiker") || lowApi.contains("csp_xyqbiu")),
                           let ext = extRaw, !ext.isEmpty {
                     out.append(VideoSource(
                         id: "xbpq:\(Self.stableHash("\(key)|\(ext.prefix(80))"))",
@@ -226,7 +229,30 @@ final class VideoSourceEngine {
                         apiUrl: api,
                         repoUrl: sourceUrl,
                         extSpec: ext,
-                        notes: "XBPQ 规则爬虫 (iOS原生)"
+                        notes: "XBPQ 规则爬虫"
+                    ))
+                } else if lowApi.contains("csp_bili") {
+                    // 饭太硬 csp_BiliGuard & 双龙 csp_Bili：iOS 原生直连 B 站公开接口秒播！
+                    out.append(VideoSource(
+                        id: "bili:\(Self.stableHash("\(key)|\(name)"))",
+                        name: name,
+                        kind: .biliApi,
+                        baseUrl: "https://www.bilibili.com/",
+                        apiUrl: api,
+                        repoUrl: sourceUrl,
+                        extSpec: extRaw,
+                        notes: "B站原生高清点播"
+                    ))
+                } else if (lowApi.contains("csp_douban") || lowApi.contains("csp_doudou")) && !addedDouban {
+                    addedDouban = true
+                    out.append(VideoSource(
+                        id: "douban:\(Self.stableHash(sourceUrl))",
+                        name: "豆瓣热播榜",
+                        kind: .doubanHot,
+                        baseUrl: "https://m.douban.com/",
+                        apiUrl: "https://m.douban.com/rexxar/api/v2/subject_collection",
+                        repoUrl: sourceUrl,
+                        notes: "豆瓣电影/剧集/动漫/综艺热榜"
                     ))
                 } else {
                     skippedJar += 1
@@ -234,9 +260,10 @@ final class VideoSourceEngine {
             }
         }
 
-        // 5. 提取 TVBox 直播单（兼容新旧格式）
+        // 5. 提取 TVBox 直播单（完整保留 `ua` 请求头，兼容新旧格式）
         if let lives = root["lives"] as? [[String: Any]] {
             for (idx, live) in lives.enumerated() {
+                let customUa = (live["ua"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 if let u = (live["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !u.isEmpty {
                     let resolved = BookSourceEngine.resolveUrl(base: sourceUrl, relative: u)
                     if resolved.hasPrefix("http") {
@@ -248,6 +275,7 @@ final class VideoSourceEngine {
                             baseUrl: resolved,
                             apiUrl: resolved,
                             repoUrl: sourceUrl,
+                            userAgent: customUa,
                             notes: "TVBox 直播单"
                         ))
                     }
@@ -266,6 +294,7 @@ final class VideoSourceEngine {
                                     baseUrl: resolved,
                                     apiUrl: resolved,
                                     repoUrl: sourceUrl,
+                                    userAgent: customUa,
                                     notes: "TVBox 直播单"
                                 ))
                             }
@@ -277,7 +306,7 @@ final class VideoSourceEngine {
         return ImportSummary(sources: out, skippedAndroidJarCount: skippedJar)
     }
 
-    // MARK: - 拉取片库列表与搜索
+    // MARK: - 拉取片库 / 直播列表与搜索
 
     func fetchFeed(
         source: VideoSource,
@@ -287,26 +316,17 @@ final class VideoSourceEngine {
     ) async throws -> (categories: [VideoCategory], items: [VideoItem], hasMore: Bool) {
         switch source.kind {
         case .m3uPlaylist:
-            guard let m3uUrl = URL(string: BookSourceEngine.normalizeUrl(source.apiUrl)) else {
-                return ([], [], false)
-            }
-            let (data, _) = try await session.data(from: m3uUrl)
-            let raw = String(decoding: data, as: UTF8.self)
-            var items = Self.parseM3uOrGenre(raw: raw, source: source)
-            if let q = query?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
-                items = items.filter { $0.title.localizedCaseInsensitiveContains(q) || $0.status.localizedCaseInsensitiveContains(q) }
-            }
-            return ([], items, false)
-
+            return try await fetchLiveFeed(source: source, categoryId: categoryId, query: query)
+        case .biliApi:
+            return try await fetchBiliFeed(source: source, categoryId: categoryId, page: page, query: query)
+        case .doubanHot:
+            return try await fetchDoubanFeed(source: source, categoryId: categoryId, page: page, query: query)
         case .maccmsXml:
             return try await fetchMacCmsXmlFeed(source: source, categoryId: categoryId, page: page, query: query)
-
         case .appYsV2:
             return try await fetchAppYsV2Feed(source: source, categoryId: categoryId, page: page, query: query)
-
         case .xbpqRule:
             return try await fetchXbpqFeed(source: source, categoryId: categoryId, page: page, query: query)
-
         case .maccmsJson, .tvboxT4:
             return try await fetchMacCmsOrT4Feed(source: source, categoryId: categoryId, page: page, query: query)
         }
@@ -319,6 +339,11 @@ final class VideoSourceEngine {
         case .m3uPlaylist:
             let ep = VideoEpisode(index: 0, name: item.title, url: item.link, group: item.status, directStreamUrl: item.link)
             return (item, [ep])
+        case .biliApi:
+            return try await fetchBiliDetail(item: item)
+        case .doubanHot:
+            // 豆瓣为热榜发现源，直接返回简介，用户在详情页点「全网搜片」一键播放
+            return (item, [])
         case .maccmsXml:
             return try await fetchMacCmsXmlDetail(item: item, source: source)
         case .appYsV2:
@@ -330,12 +355,18 @@ final class VideoSourceEngine {
         }
     }
 
-    // MARK: - 解析可播放流地址（支持防盗链 Header 透传 + 无头 WKWebView 嗅探兜底）
+    // MARK: - 解析最终可播放流（防盗链 Header + B站直链 + 直播 UA + 网页嗅探兜底）
 
     func resolvePlayableStream(episode: VideoEpisode, source: VideoSource) async throws -> PlayableStream? {
-        var defaultHeaders: [String: String] = ["User-Agent": BookSourceEngine.defaultUserAgent]
+        var defaultHeaders: [String: String] = [
+            "User-Agent": (source.userAgent?.isEmpty == false) ? source.userAgent! : BookSourceEngine.defaultUserAgent
+        ]
         if let ref = BookSourceEngine.sanitizeHeaderValue(source.baseUrl) {
             defaultHeaders["Referer"] = ref
+        }
+
+        if source.kind == .biliApi {
+            return try await resolveBiliStream(episode: episode)
         }
 
         if let direct = episode.directStreamUrl, let u = URL(string: BookSourceEngine.normalizeUrl(direct)) {
@@ -361,7 +392,6 @@ final class VideoSourceEngine {
             }
         }
 
-        // 若本身就是音视频直链，直接带防盗链头返回
         let rawUrl = episode.url.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = rawUrl.lowercased()
         if lower.hasPrefix("http") && (lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".flv") || lower.contains(".mkv") || lower.contains("m3u8?")) {
@@ -370,7 +400,6 @@ final class VideoSourceEngine {
             }
         }
 
-        // 否则若是网页播放地址（如 XBPQ 抓取的剧集播放页），启动无头 WKWebView 自动嗅探 .m3u8 / .mp4 直链！
         if lower.hasPrefix("http") {
             if let sniffed = await HeadlessWebFetcher.shared.sniffVideoStream(pageUrl: rawUrl, headers: defaultHeaders, timeoutSeconds: 12.0),
                let u = URL(string: BookSourceEngine.normalizeUrl(sniffed.streamUrl)) {
@@ -381,6 +410,375 @@ final class VideoSourceEngine {
             }
         }
         return nil
+    }
+
+    // MARK: - A. 直播源引擎（支持自定义 UA + M3U `group-title`/`tvg-logo` + `#genre#` + JSON 直播单）
+
+    private func fetchLiveFeed(
+        source: VideoSource,
+        categoryId: String,
+        query: String?
+    ) async throws -> (categories: [VideoCategory], items: [VideoItem], hasMore: Bool) {
+        let cached: (categories: [VideoCategory], items: [VideoItem])
+        if let hit = liveCache[source.id], !hit.items.isEmpty {
+            cached = hit
+        } else {
+            guard let url = URL(string: BookSourceEngine.normalizeUrl(source.apiUrl)) else {
+                return ([], [], false)
+            }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 15
+            let ua = (source.userAgent?.isEmpty == false) ? source.userAgent! : "okhttp/5.3.2"
+            req.setValue(ua, forHTTPHeaderField: "User-Agent")
+            let (data, _) = try await session.data(for: req)
+            let raw = String(decoding: data, as: UTF8.self)
+            let parsedItems = Self.parseLiveAnyFormat(raw: raw, source: source)
+            var groupOrder: [String] = []
+            var seenG = Set<String>()
+            for it in parsedItems where !it.status.isEmpty && seenG.insert(it.status).inserted {
+                groupOrder.append(it.status)
+            }
+            let cats = groupOrder.map { VideoCategory(id: $0, name: $0) }
+            cached = (cats, parsedItems)
+            liveCache[source.id] = cached
+        }
+
+        var items = cached.items
+        if let q = query?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
+            items = items.filter { $0.title.localizedCaseInsensitiveContains(q) || $0.status.localizedCaseInsensitiveContains(q) }
+        } else if !categoryId.isEmpty {
+            items = items.filter { $0.status == categoryId }
+        } else if items.count > 180 {
+            items = Array(items.prefix(180))
+        }
+        return (cached.categories, items, false)
+    }
+
+    static func parseLiveAnyFormat(raw: String, source: VideoSource) -> [VideoItem] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\u{FEFF}", with: "")
+        // 1. JSON 直播格式（如冰茶 &json=true）
+        if (trimmed.hasPrefix("[") || trimmed.hasPrefix("{")),
+           let data = trimmed.data(using: .utf8),
+           let json = try? JSONSerialization.jsonObject(with: data) {
+            var out: [VideoItem] = []
+            let groups: [[String: Any]]
+            if let arr = json as? [[String: Any]] {
+                groups = arr
+            } else if let dict = json as? [String: Any], let arr = (dict["lives"] ?? dict["data"] ?? dict["channels"]) as? [[String: Any]] {
+                groups = arr
+            } else {
+                groups = []
+            }
+            for g in groups {
+                let gName = (g["group"] as? String) ?? (g["name"] as? String) ?? "直播频道"
+                if let channels = g["channels"] as? [[String: Any]] {
+                    for ch in channels {
+                        let title = (ch["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let urls = (ch["urls"] as? [String]) ?? ((ch["url"] as? String).map { [$0] } ?? [])
+                        guard !title.isEmpty, let first = urls.first(where: { $0.hasPrefix("http") }) else { continue }
+                        out.append(VideoItem(
+                            id: "\(source.id):\(Self.stableHash("\(title)|\(first)"))",
+                            title: title,
+                            catalogCode: BookSourceEngine.catalogCode(prefix: "LV", seed: "\(title)|\(first)"),
+                            link: first,
+                            posterUrl: ch["logo"] as? String,
+                            sourceId: source.id,
+                            sourceName: source.name,
+                            status: gName
+                        ))
+                    }
+                } else if let u = g["url"] as? String, u.hasPrefix("http") {
+                    let title = (g["name"] as? String) ?? "频道 \(out.count + 1)"
+                    out.append(VideoItem(
+                        id: "\(source.id):\(Self.stableHash("\(title)|\(u)"))",
+                        title: title,
+                        catalogCode: BookSourceEngine.catalogCode(prefix: "LV", seed: "\(title)|\(u)"),
+                        link: u,
+                        posterUrl: g["logo"] as? String,
+                        sourceId: source.id,
+                        sourceName: source.name,
+                        status: gName
+                    ))
+                }
+            }
+            if !out.isEmpty { return out }
+        }
+
+        // 2. M3U (#EXTINF 带 group-title / tvg-logo) 与 `#genre#` 文本直播单
+        let lines = trimmed.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var out: [VideoItem] = []
+        var currentGroup = "直播频道"
+        var pendingTitle = ""
+        var pendingLogo: String? = nil
+        var pendingGroup: String? = nil
+
+        for line in lines {
+            if line.contains(",#genre#") {
+                currentGroup = line.components(separatedBy: ",").first?.trimmingCharacters(in: .whitespaces) ?? "直播频道"
+            } else if line.hasPrefix("#EXTINF:") {
+                pendingTitle = line.components(separatedBy: ",").last?.trimmingCharacters(in: .whitespaces) ?? ""
+                pendingGroup = Self.extractQuotedAttr(in: line, key: "group-title")
+                pendingLogo = Self.extractQuotedAttr(in: line, key: "tvg-logo")
+            } else if line.hasPrefix("http://") || line.hasPrefix("https://") {
+                let group = (pendingGroup?.isEmpty == false) ? pendingGroup! : currentGroup
+                let title = pendingTitle.isEmpty ? "频道 \(out.count + 1)" : pendingTitle
+                // 过滤掉时间戳占位提示行
+                if !group.contains("更新时间") && !title.contains("更新时间") {
+                    out.append(VideoItem(
+                        id: "\(source.id):\(Self.stableHash("\(title)|\(line)"))",
+                        title: title,
+                        catalogCode: BookSourceEngine.catalogCode(prefix: "LV", seed: "\(title)|\(line)"),
+                        link: line,
+                        posterUrl: (pendingLogo?.hasPrefix("http") == true) ? pendingLogo : nil,
+                        sourceId: source.id,
+                        sourceName: source.name,
+                        status: group
+                    ))
+                }
+                pendingTitle = ""
+                pendingLogo = nil
+                pendingGroup = nil
+            } else if !line.hasPrefix("#"), let comma = line.firstIndex(of: ",") {
+                let title = String(line[..<comma]).trimmingCharacters(in: .whitespaces)
+                let url = String(line[line.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
+                if url.hasPrefix("http") {
+                    out.append(VideoItem(
+                        id: "\(source.id):\(Self.stableHash("\(title)|\(url)"))",
+                        title: title,
+                        catalogCode: BookSourceEngine.catalogCode(prefix: "LV", seed: "\(title)|\(url)"),
+                        link: url,
+                        sourceId: source.id,
+                        sourceName: source.name,
+                        status: currentGroup
+                    ))
+                }
+            }
+        }
+        return out
+    }
+
+    private static func extractQuotedAttr(in line: String, key: String) -> String? {
+        let token = "\(key)=\""
+        guard let r1 = line.range(of: token),
+              let r2 = line.range(of: "\"", range: r1.upperBound..<line.endIndex) else { return nil }
+        let val = String(line[r1.upperBound..<r2.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return val.isEmpty ? nil : val
+    }
+
+    // MARK: - B. B站原生高清点播引擎（全面复活饭太硬 7 站 + 双龙 25 站！）
+
+    private func loadBiliCategories(for source: VideoSource) async -> [VideoCategory] {
+        // 解析 extSpec 里的 json 链接（如 {"json":"https://nos.netease.com/ysf/...txt"}）
+        var jsonUrl: String? = nil
+        if let ext = source.extSpec?.trimmingCharacters(in: .whitespacesAndNewlines), !ext.isEmpty {
+            if ext.hasPrefix("http") {
+                jsonUrl = ext
+            } else if ext.hasPrefix("{"), let d = ext.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                      let j = obj["json"] as? String, j.hasPrefix("http") {
+                jsonUrl = j
+            }
+        }
+
+        if let uStr = jsonUrl {
+            for cand in Self.expandCdnMirrors(uStr) {
+                guard let u = URL(string: BookSourceEngine.normalizeUrl(cand)) else { continue }
+                var req = URLRequest(url: u)
+                req.timeoutInterval = 8
+                req.setValue("okhttp/3.15", forHTTPHeaderField: "User-Agent")
+                if let (data, resp) = try? await session.data(for: req),
+                   (resp as? HTTPURLResponse)?.statusCode == 200 {
+                    let clean = Self.sanitizeJsonControlCharsInStrings(String(decoding: data, as: UTF8.self))
+                    if let cd = clean.data(using: .utf8),
+                       let obj = try? JSONSerialization.jsonObject(with: cd) as? [String: Any],
+                       let cls = obj["class"] as? [[String: Any]] {
+                        let parsed = cls.compactMap { c -> VideoCategory? in
+                            let tid = "\(c["type_id"] ?? "")".trimmingCharacters(in: .whitespacesAndNewlines)
+                            let tname = "\(c["type_name"] ?? "")".trimmingCharacters(in: .whitespacesAndNewlines)
+                            if tid.isEmpty || tname.isEmpty || tid == "peizhi" || tname.contains("配置") { return nil }
+                            return VideoCategory(id: tid, name: tname)
+                        }
+                        if !parsed.isEmpty { return parsed }
+                    }
+                }
+            }
+        }
+
+        // 若外部 json 不可达，根据站名智能生成实用默认分类关键词，确保 100% 随时可看！
+        let cleanedName = source.name
+            .replacingOccurrences(of: "┃", with: " ")
+            .replacingOccurrences(of: "｜", with: " ")
+            .replacingOccurrences(of: "哔哩", with: "")
+            .replacingOccurrences(of: "弹幕", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let keyword = cleanedName.unicodeScalars.filter { $0.value >= 0x4E00 && $0.value <= 0x9FFF }
+        let baseKw = String(String.UnicodeScalarView(keyword))
+        let fallback = baseKw.isEmpty ? "纪录片超清" : baseKw
+        return [
+            VideoCategory(id: "\(fallback) 超清", name: fallback),
+            VideoCategory(id: "纪录片超清", name: "纪录片"),
+            VideoCategory(id: "电影解说 4K", name: "电影解说"),
+            VideoCategory(id: "演唱会现场 4K", name: "演唱会"),
+            VideoCategory(id: "国产动漫合集", name: "动漫合集")
+        ]
+    }
+
+    private func fetchBiliFeed(
+        source: VideoSource,
+        categoryId: String,
+        page: Int,
+        query: String?
+    ) async throws -> (categories: [VideoCategory], items: [VideoItem], hasMore: Bool) {
+        let cats = (query == nil || query?.isEmpty == true) ? await loadBiliCategories(for: source) : []
+        let kw: String
+        if let q = query?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
+            kw = q
+        } else if !categoryId.isEmpty {
+            kw = categoryId
+        } else {
+            kw = cats.first?.id ?? "纪录片超清"
+        }
+
+        let eq = kw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? kw
+        let urlStr = "https://api.bilibili.com/x/web-interface/wbi/search/type?search_type=video&keyword=\(eq)&page=\(page)"
+        guard let url = URL(string: urlStr) else { return (cats, [], false) }
+        var req = URLRequest(url: url)
+        req.setValue(BookSourceEngine.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+        req.setValue("buvid3=infoc;", forHTTPHeaderField: "Cookie")
+        let (data, _) = try await session.data(for: req)
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let d = root["data"] as? [String: Any],
+              let list = d["result"] as? [[String: Any]] else {
+            return (cats, [], false)
+        }
+
+        let items: [VideoItem] = list.compactMap { o in
+            let bvid = (o["bvid"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rawTitle = (o["title"] as? String) ?? ""
+            let title = rawTitle.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .replacingOccurrences(of: "&quot;", with: "\"")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bvid.isEmpty && !title.isEmpty else { return nil }
+            let rawPic = (o["pic"] as? String) ?? ""
+            let pic = rawPic.hasPrefix("//") ? "https:\(rawPic)" : rawPic
+            let duration = (o["duration"] as? String) ?? ""
+            let author = (o["author"] as? String) ?? ""
+            return VideoItem(
+                id: "\(source.id):\(bvid)",
+                title: title,
+                catalogCode: BookSourceEngine.catalogCode(prefix: "BL", seed: bvid),
+                link: bvid,
+                posterUrl: pic.hasPrefix("http") ? pic : nil,
+                sourceId: source.id,
+                sourceName: source.name,
+                status: duration.isEmpty ? "高清" : duration,
+                director: author,
+                description: (o["description"] as? String) ?? ""
+            )
+        }
+        return (cats, items, items.count >= 15)
+    }
+
+    private func fetchBiliDetail(item: VideoItem) async throws -> (VideoItem, [VideoEpisode]) {
+        guard let url = URL(string: "https://api.bilibili.com/x/player/pagelist?bvid=\(item.link)") else {
+            return (item, [])
+        }
+        var req = URLRequest(url: url)
+        req.setValue(BookSourceEngine.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+        let (data, _) = try await session.data(for: req)
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = root["data"] as? [[String: Any]] else {
+            return (item, [])
+        }
+        let eps = list.enumerated().map { idx, p -> VideoEpisode in
+            let cid = "\(p["cid"] ?? "")"
+            let part = (p["part"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "第 \(idx + 1) P"
+            return VideoEpisode(index: idx, name: part.isEmpty ? "第 \(idx + 1) P" : part, url: "\(item.link)|\(cid)", group: "B站高清")
+        }
+        return (item, eps)
+    }
+
+    private func resolveBiliStream(episode: VideoEpisode) async throws -> PlayableStream? {
+        let parts = episode.url.components(separatedBy: "|")
+        guard parts.count >= 2 else { return nil }
+        let bvid = parts[0], cid = parts[1]
+        guard let url = URL(string: "https://api.bilibili.com/x/player/playurl?bvid=\(bvid)&cid=\(cid)&qn=64&fnval=1&platform=html5&high_quality=1") else {
+            return nil
+        }
+        var req = URLRequest(url: url)
+        req.setValue(BookSourceEngine.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+        req.setValue("buvid3=infoc;", forHTTPHeaderField: "Cookie")
+        let (data, _) = try await session.data(for: req)
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let d = root["data"] as? [String: Any],
+              let durls = d["durl"] as? [[String: Any]],
+              let streamStr = durls.first?["url"] as? String,
+              let streamUrl = URL(string: streamStr) else {
+            return nil
+        }
+        return PlayableStream(url: streamUrl, headers: [
+            "User-Agent": BookSourceEngine.defaultUserAgent,
+            "Referer": "https://www.bilibili.com/"
+        ])
+    }
+
+    // MARK: - C. 豆瓣热播榜原生引擎
+
+    private func fetchDoubanFeed(
+        source: VideoSource,
+        categoryId: String,
+        page: Int,
+        query: String?
+    ) async throws -> (categories: [VideoCategory], items: [VideoItem], hasMore: Bool) {
+        let cats = [
+            VideoCategory(id: "movie_showing", name: "院线热映"),
+            VideoCategory(id: "movie_hot_gaia", name: "热门电影"),
+            VideoCategory(id: "tv_hot", name: "热门剧集"),
+            VideoCategory(id: "tv_animation", name: "热门动漫"),
+            VideoCategory(id: "tv_variety_show", name: "热门综艺")
+        ]
+        if let q = query, !q.isEmpty { return (cats, [], false) }
+        let colId = categoryId.isEmpty ? "movie_showing" : categoryId
+        let start = (page - 1) * 18
+        guard let url = URL(string: "https://m.douban.com/rexxar/api/v2/subject_collection/\(colId)/items?start=\(start)&count=18") else {
+            return (cats, [], false)
+        }
+        var req = URLRequest(url: url)
+        req.setValue(BookSourceEngine.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://m.douban.com/", forHTTPHeaderField: "Referer")
+        let (data, _) = try await session.data(for: req)
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = root["subject_collection_items"] as? [[String: Any]] else {
+            return (cats, [], false)
+        }
+        let items: [VideoItem] = list.compactMap { o in
+            let id = "\(o["id"] ?? "")"
+            let title = (o["title"] as? String) ?? ""
+            guard !id.isEmpty && !title.isEmpty else { return nil }
+            let pic = (o["cover"] as? [String: Any])?["url"] as? String
+            let rating = (o["rating"] as? [String: Any])?["value"] as? Double ?? 0
+            let info = (o["card_subtitle"] as? String) ?? ""
+            let year = (o["year"] as? String) ?? ""
+            return VideoItem(
+                id: "\(source.id):\(id)",
+                title: title,
+                catalogCode: BookSourceEngine.catalogCode(prefix: "DB", seed: id),
+                link: id,
+                posterUrl: pic,
+                sourceId: source.id,
+                sourceName: source.name,
+                year: year,
+                status: rating > 0 ? String(format: "豆瓣 %.1f", rating) : "热播",
+                description: info
+            )
+        }
+        return (cats, items, items.count >= 18)
     }
 
     // MARK: - 1. 苹果 CMS JSON & TVBox T4
@@ -646,15 +1044,23 @@ final class VideoSourceEngine {
         return (updated, episodes)
     }
 
-    // MARK: - 4. `csp_XBPQ` 网页规则爬虫（iOS 原生运行，无需 Android JAR！）
+    // MARK: - 4. `csp_XBPQ` 网页规则爬虫（自动切 CDN 镜像）
 
     private func loadXbpqRuleDict(for source: VideoSource) async -> [String: String]? {
         guard let ext = source.extSpec?.trimmingCharacters(in: .whitespacesAndNewlines), !ext.isEmpty else { return nil }
         var jsonRaw = ext
-        if ext.hasPrefix("http://") || ext.hasPrefix("https://"),
-           let u = URL(string: BookSourceEngine.normalizeUrl(ext)),
-           let (data, _) = try? await session.data(from: u) {
-            jsonRaw = String(decoding: data, as: UTF8.self)
+        if ext.hasPrefix("http://") || ext.hasPrefix("https://") {
+            var fetched: String? = nil
+            for cand in Self.expandCdnMirrors(ext) {
+                if let u = URL(string: BookSourceEngine.normalizeUrl(cand)),
+                   let (data, resp) = try? await session.data(from: u),
+                   (resp as? HTTPURLResponse)?.statusCode == 200 {
+                    fetched = String(decoding: data, as: UTF8.self)
+                    break
+                }
+            }
+            guard let ok = fetched else { return nil }
+            jsonRaw = ok
         }
         let clean = Self.sanitizeJsonControlCharsInStrings(jsonRaw)
         guard let d = clean.data(using: .utf8),
@@ -671,8 +1077,6 @@ final class VideoSourceEngine {
         query: String?
     ) async throws -> (categories: [VideoCategory], items: [VideoItem], hasMore: Bool) {
         guard let rule = await loadXbpqRuleDict(for: source) else { return ([], [], false) }
-
-        // 解析分类：`电影$1#剧集$2#动漫$4`
         let cats: [VideoCategory] = (rule["分类"] ?? "")
             .components(separatedBy: "#")
             .compactMap { seg in
@@ -802,6 +1206,23 @@ final class VideoSourceEngine {
         return (updated, episodes)
     }
 
+    // MARK: - 通用镜像、解密与清理工具
+
+    static func expandCdnMirrors(_ rawUrl: String) -> [String] {
+        var list = [rawUrl]
+        if rawUrl.contains("cdn.jsdmirror.com/gh/") {
+            let tail = rawUrl.components(separatedBy: "cdn.jsdmirror.com/gh/").last ?? ""
+            let parts = tail.components(separatedBy: "@")
+            if parts.count == 2 {
+                let repo = parts[0]
+                let rest = parts[1]
+                list.append("https://ghfast.top/https://raw.githubusercontent.com/\(repo)/\(rest)")
+                list.append("https://raw.githubusercontent.com/\(repo)/\(rest)")
+            }
+        }
+        return list
+    }
+
     private static func extractBetweenAll(_ text: String, spec: String) -> [String] {
         let parts = spec.components(separatedBy: "&&")
         guard parts.count >= 2 else { return [] }
@@ -827,8 +1248,6 @@ final class VideoSourceEngine {
         }
         return ""
     }
-
-    // MARK: - TVBox 解密与解析工具（与 Android 端 100% 一致）
 
     static func stringifyExt(_ rawExt: Any?, baseUrl: String) -> String? {
         if let str = rawExt as? String {
@@ -901,7 +1320,6 @@ final class VideoSourceEngine {
         return working
     }
 
-    /// 1:1 复刻 TVBox `2423...2324...` AES-128-CBC 解密
     static func decryptTvBoxCbcHex(_ hexRaw: String) -> String? {
         let hex = hexRaw.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression).lowercased()
         guard hex.hasPrefix("2423"), let sepRange = hex.range(of: "2324"), hex.count > 40 else { return nil }
@@ -961,6 +1379,7 @@ final class VideoSourceEngine {
         return data
     }
 
+    /// 严格清理 JSON 字符串内部所有未转义控制字符（< 0x20）与 // /* 注释、尾随逗号
     static func sanitizeJsonControlCharsInStrings(_ raw: String) -> String {
         var out = ""
         out.reserveCapacity(raw.count)
@@ -977,6 +1396,7 @@ final class VideoSourceEngine {
                 else if c == "\n" { out.append("\\n") }
                 else if c == "\r" { }
                 else if c == "\t" { out.append("\\t") }
+                else if let ascii = c.asciiValue, ascii < 0x20 { }
                 else { out.append(c) }
                 i += 1
             } else {
@@ -1013,47 +1433,6 @@ final class VideoSourceEngine {
                 let direct = (url.hasPrefix("http") && (url.contains(".m3u8") || url.contains(".mp4"))) ? url : nil
                 out.append(VideoEpisode(index: idx, name: name, url: url, group: group, directStreamUrl: direct))
                 idx += 1
-            }
-        }
-        return out
-    }
-
-    static func parseM3uOrGenre(raw: String, source: VideoSource) -> [VideoItem] {
-        let lines = raw.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        var out: [VideoItem] = []
-        var currentGroup = "直播频道"
-        var pendingTitle = ""
-        for line in lines {
-            if line.contains(",#genre#") {
-                currentGroup = line.components(separatedBy: ",").first ?? "直播频道"
-            } else if line.hasPrefix("#EXTINF:") {
-                pendingTitle = line.components(separatedBy: ",").last?.trimmingCharacters(in: .whitespaces) ?? ""
-            } else if line.hasPrefix("http://") || line.hasPrefix("https://") {
-                let title = pendingTitle.isEmpty ? "频道 \(out.count + 1)" : pendingTitle
-                out.append(VideoItem(
-                    id: "\(source.id):\(Self.stableHash("\(title)|\(line)"))",
-                    title: title,
-                    catalogCode: BookSourceEngine.catalogCode(prefix: "VD", seed: "\(title)|\(line)"),
-                    link: line,
-                    sourceId: source.id,
-                    sourceName: source.name,
-                    status: currentGroup
-                ))
-                pendingTitle = ""
-            } else if let comma = line.firstIndex(of: ",") {
-                let title = String(line[..<comma]).trimmingCharacters(in: .whitespaces)
-                let url = String(line[line.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
-                if url.hasPrefix("http") {
-                    out.append(VideoItem(
-                        id: "\(source.id):\(Self.stableHash("\(title)|\(url)"))",
-                        title: title,
-                        catalogCode: BookSourceEngine.catalogCode(prefix: "VD", seed: "\(title)|\(url)"),
-                        link: url,
-                        sourceId: source.id,
-                        sourceName: source.name,
-                        status: currentGroup
-                    ))
-                }
             }
         }
         return out

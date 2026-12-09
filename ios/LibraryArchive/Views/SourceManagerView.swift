@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 struct SourceManagerView: View {
     @EnvironmentObject var vm: ArchiveViewModel
 
+    @State private var activeTab = 0 // 0=已装书源, 1=主流精品源库（对齐 Android 版）
+    @State private var importingSubId: String? = nil
     @State private var showImportUrlSheet = false
     @State private var showImportPasteSheet = false
     @State private var showFileImporter = false
@@ -23,50 +25,63 @@ struct SourceManagerView: View {
     var body: some View {
         ArchiveGridBackground(palette: palette, showGrid: vm.settings.showShelfGridLines) {
             VStack(spacing: 0) {
-                searchAndCheckBar
-                filterBar
-                batchActionBar
+                Picker("", selection: $activeTab) {
+                    Text("已装书源 (\(vm.bookSources.count))").tag(0)
+                    Text("主流精品源库 (\(CuratedBookSubscription.defaults.count))").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
 
-                if filtered.isEmpty {
-                    ScrollView {
-                        ArchiveEmptyCard(
-                            icon: "doc.text.magnifyingglass",
-                            title: vm.bookSources.isEmpty ? "尚未导入任何书源" : "当前筛选条件下无匹配书源",
-                            subtitle: vm.bookSources.isEmpty
-                                ? "支持通过网络链接、剪贴板粘贴或本地 .json 文件导入标准 Legado 书源（与 Android 版 100% 互通）。"
-                                : "可清除搜索关键词或切换媒介/分组/状态筛选。",
-                            actionTitle: vm.bookSources.isEmpty ? "网络导入书源" : "重置筛选",
-                            palette: palette
-                        ) {
-                            if vm.bookSources.isEmpty {
-                                showImportUrlSheet = true
-                            } else {
-                                vm.sourceSearchQuery = ""
-                                vm.sourceMediaFilter = .all
-                                vm.sourceHealthFilter = .all
-                                vm.sourceGroupFilter = "全部分组"
+                if activeTab == 1 {
+                    curatedSubscriptionsList
+                } else {
+                    searchAndCheckBar
+                    filterBar
+                    batchActionBar
+
+                    if filtered.isEmpty {
+                        ScrollView {
+                            ArchiveEmptyCard(
+                                icon: "doc.text.magnifyingglass",
+                                title: vm.bookSources.isEmpty ? "尚未导入任何书源" : "当前筛选条件下无匹配书源",
+                                subtitle: vm.bookSources.isEmpty
+                                    ? "可切换上方「主流精品源库」一键导入热门书源，或通过网络链接、剪贴板粘贴、本地 .json 文件导入。"
+                                    : "可清除搜索关键词或切换媒介/分组/状态筛选。",
+                                actionTitle: vm.bookSources.isEmpty ? "去精品源库一键订阅" : "重置筛选",
+                                palette: palette
+                            ) {
+                                if vm.bookSources.isEmpty {
+                                    activeTab = 1
+                                } else {
+                                    vm.sourceSearchQuery = ""
+                                    vm.sourceMediaFilter = .all
+                                    vm.sourceHealthFilter = .all
+                                    vm.sourceGroupFilter = "全部分组"
+                                }
+                            }
+                            .padding(16)
+                        }
+                    } else {
+                        List {
+                            ForEach(filtered) { src in
+                                sourceCardRow(src)
+                                    .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                                    .listRowSeparator(.hidden)
+                                    .listRowBackground(Color.clear)
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                        Button(role: .destructive) {
+                                            vm.deleteBookSource(src.bookSourceUrl)
+                                        } label: {
+                                            Label("删除", systemImage: "trash")
+                                        }
+                                    }
                             }
                         }
-                        .padding(16)
+                        .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
                     }
-                } else {
-                    List {
-                        ForEach(filtered) { src in
-                            sourceCardRow(src)
-                                .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
-                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                    Button(role: .destructive) {
-                                        vm.deleteBookSource(src.bookSourceUrl)
-                                    } label: {
-                                        Label("删除", systemImage: "trash")
-                                    }
-                                }
-                        }
-                    }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
                 }
             }
         }
@@ -105,6 +120,83 @@ struct SourceManagerView: View {
             if case .success(let urls) = result, let first = urls.first {
                 vm.importBookSources(fromFileUrl: first)
             }
+        }
+    }
+
+    // MARK: - 主流精品源库（对齐 Android 版一键订阅）
+
+    private var curatedSubscriptionsList: some View {
+        ScrollView {
+            LazyVStack(spacing: 10) {
+                ForEach(CuratedBookSubscription.defaults) { sub in
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .center, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(sub.name)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundColor(palette.inkPrimary)
+                                    Text(sub.mediaScope)
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundColor(palette.inkSecondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(palette.surfaceSubtle)
+                                        .clipShape(Capsule())
+                                }
+                                Text("\(sub.maintainer) · \(sub.estimatedCount)")
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(palette.inkMuted)
+                            }
+                            Spacer()
+                            if sub.directJson {
+                                Button {
+                                    guard importingSubId == nil else { return }
+                                    importingSubId = sub.id
+                                    Task {
+                                        await vm.importCuratedSubscription(sub)
+                                        importingSubId = nil
+                                    }
+                                } label: {
+                                    if importingSubId == sub.id {
+                                        ProgressView().scaleEffect(0.8)
+                                            .padding(.horizontal, 12)
+                                    } else {
+                                        Text("一键订阅")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundColor(palette.primaryButtonFg)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(palette.primaryButtonBg)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                Button("打开网页") {
+                                    vm.openWebAuth(title: sub.name, url: sub.url, retrySourceUrl: nil)
+                                }
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundColor(palette.inkPrimary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(palette.surfaceSubtle)
+                                .clipShape(Capsule())
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        Text(sub.description)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(palette.inkSecondary)
+                            .lineSpacing(3)
+                    }
+                    .padding(14)
+                    .background(palette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
+                }
+            }
+            .padding(16)
         }
     }
 

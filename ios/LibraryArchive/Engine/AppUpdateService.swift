@@ -51,11 +51,11 @@ final class AppUpdateService {
     }()
 
     static var currentVersionName: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.0"
     }
 
     static var currentBuildNumber: Int {
-        Int((Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "2") ?? 2
+        Int((Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "3") ?? 3
     }
 
     func checkForUpdate() async throws -> IOSReleaseInfo {

@@ -12,6 +12,8 @@ struct DiscoverChannelState {
     var selectedIndex: Int = 0
     var isLoading: Bool = false
     var error: String? = nil
+    var verificationUrl: String? = nil
+    var authUrl: String? { verificationUrl }
     var page: Int = 1
     var hasMore: Bool = false
 }
@@ -31,10 +33,14 @@ struct WebAuthContext: Identifiable {
     let id = UUID()
     let title: String
     let url: String
-    let sourceUrlForRetry: String?
+    var hint: String? = nil
+    var desktopMode: Bool = false
+    var customUserAgent: String? = nil
+    var sourceUrlForRetry: String? = nil
+    var retryTarget: WebAuthRetryTarget = .none
 }
 
-/// 图书馆 iOS 全局状态中心（与 Android v2.5.0 功能架构 1:1 对齐）
+/// 图书馆 iOS 满血全局状态中心（v2.1.0 全面对齐 Android + 五大网盘 + TVBox/Mangayomi JS + EPUB/CBZ + 逐段听书）
 @MainActor
 final class ArchiveViewModel: ObservableObject {
     // 持久化仓库与核心引擎
@@ -70,11 +76,13 @@ final class ArchiveViewModel: ObservableObject {
     @Published var discoverPlazaMode: Bool = false // false=展架, true=书源广场
     @Published var novelDiscover = DiscoverChannelState()
     @Published var comicDiscover = DiscoverChannelState()
+    @Published var exploreCategoryCache: [String: [ExploreCategory]] = [:]
 
     // MARK: - 书架 / 本地书籍 / 阅读历史
     @Published var shelfBooks: [BookItem] = []
     @Published var localBooks: [BookItem] = []
     @Published var historyBooks: [BookItem] = []
+    @Published var isImportingLocalBook: Bool = false
     @Published var shelfGroup: String = "全部藏书"
     @Published var shelfMediaFilter: MediaFilter = .all
     @Published var shelfSortOption: BookSortOption = .recentRead
@@ -82,9 +90,13 @@ final class ArchiveViewModel: ObservableObject {
     @Published var shelfViewMode: CatalogViewMode = .grid
     @Published var cloudCookieRevision: Int = 0
 
-    // MARK: - 文库搜索 & 全网换源
+    // MARK: - 文库搜索（相关度评分 + 同名多源聚合） & 全网换源
     @Published var bookSearchQuery: String = ""
     @Published var bookSearchResults: [BookItem] = []
+    @Published var bookSearchMatchMode: SearchMatchMode = .smart
+    @Published var bookSearchSortMode: SearchSortMode = .relevance
+    @Published var bookSearchMediaFilter: MediaFilter = .all
+    @Published var bookSearchOnlyWithCover: Bool = false
     @Published var isSearchingBooks: Bool = false
     @Published var bookSearchChecked: Int = 0
     @Published var bookSearchTotal: Int = 0
@@ -95,28 +107,36 @@ final class ArchiveViewModel: ObservableObject {
     @Published var altSourceChecked: Int = 0
     @Published var altSourceTotal: Int = 0
     @Published var altStrictTitleMatch: Bool = true
+    @Published var altSearchByAuthor: Bool = false
 
     // MARK: - 书籍详情与阅读器状态
     @Published var openedBook: BookItem? = nil
     @Published var openedChapters: [ChapterItem] = []
     @Published var isLoadingBookDetail: Bool = false
     @Published var bookDetailError: String? = nil
+    @Published var bookDetailVerifyUrl: String? = nil
+    var bookDetailAuthUrl: String? { bookDetailVerifyUrl }
 
     @Published var activeReaderBook: BookItem? = nil
     @Published var readerChapterIndex: Int = 0
     @Published var readerNovelText: String = ""
-    @Published var readerComicImages: [String] = []
+    @Published var readerComicPages: [ComicPageItem] = []
     @Published var isLoadingChapter: Bool = false
     @Published var chapterError: String? = nil
+    @Published var chapterVerifyUrl: String? = nil
+    var chapterAuthUrl: String? { chapterVerifyUrl }
 
-    // 本地 TXT 分章缓存
-    private var localChapterCache: [String: [(title: String, content: String)]] = [:]
+    // 本地 TXT / EPUB / CBZ 章节缓存
+    private var localContentCache: [String: LocalBookImporter.LocalParsedContent] = [:]
 
-    // MARK: - 影视放映室状态（片库点播与直播彻底分离，对齐 Android 版）
+    // MARK: - 影视放映室状态（全协议点播 + 个人云盘目录栈 + 直播 + 仓库记录）
     @Published var videoSources: [VideoSource] = []
+    @Published var videoRepos: [VideoRepoRecord] = []
+    @Published var lastMultiRepoCandidates: [(name: String, url: String)] = []
     @Published var activeVideoSourceId: String = ""
     @Published var videoCategories: [VideoCategory] = []
     @Published var activeVideoCategoryId: String = ""
+    @Published var videoFolderStack: [(id: String, title: String)] = []
     @Published var videoFeed: [VideoItem] = []
     @Published var isLoadingVideos: Bool = false
     @Published var videoError: String? = nil
@@ -137,8 +157,10 @@ final class ArchiveViewModel: ObservableObject {
     @Published var videoSearchQuery: String = ""
     @Published var videoSearchResults: [VideoItem] = []
     @Published var isSearchingVideos: Bool = false
+    @Published var videoSearchChecked: Int = 0
+    @Published var videoSearchTotal: Int = 0
 
-    // MARK: - 内置网页认证弹窗（WKWebView + Cookie 自动同步）
+    // MARK: - 内置网页认证弹窗（WKWebView + 双向 Cookie 自动同步）
     @Published var activeWebAuth: WebAuthContext? = nil
 
     // 异步任务句柄
@@ -153,6 +175,7 @@ final class ArchiveViewModel: ObservableObject {
     private var toastTask: Task<Void, Never>?
 
     init() {
+        CloudDriveService.shared.attachStore(store)
         let loadedSettings = store.loadSettings()
         self.settings = loadedSettings
         self.discoverChannel = loadedSettings.lastDiscoverChannel
@@ -161,6 +184,7 @@ final class ArchiveViewModel: ObservableObject {
         self.localBooks = store.loadLocalBooks()
         self.historyBooks = store.loadHistoryBooks()
         self.videoSources = Self.sortVideoSources(store.loadVideoSources())
+        self.videoRepos = store.loadVideoRepos()
         self.videoWatchlist = store.loadVideoWatchlist()
         self.videoHistory = store.loadVideoHistory()
         self.localVideos = store.loadLocalVideos()
@@ -169,7 +193,7 @@ final class ArchiveViewModel: ObservableObject {
         if !loadedSettings.lastVideoSourceId.isEmpty,
            videoSources.contains(where: { $0.id == loadedSettings.lastVideoSourceId && $0.enabled && !$0.kind.isLive }) {
             self.activeVideoSourceId = loadedSettings.lastVideoSourceId
-        } else if let firstVod = videoSources.first(where: { $0.enabled && !$0.kind.isLive && $0.kind != .cloudDriveConfig }) {
+        } else if let firstVod = videoSources.first(where: { $0.enabled && !$0.kind.isLive && $0.kind != .cloudDriveConfig && $0.kind != .pushLink }) {
             self.activeVideoSourceId = firstVod.id
         } else if let firstAny = videoSources.first(where: { $0.enabled && !$0.kind.isLive }) {
             self.activeVideoSourceId = firstAny.id
@@ -248,6 +272,56 @@ final class ArchiveViewModel: ObservableObject {
         store.saveSettings(settings)
     }
 
+    func updateNovelHorizontalMargin(_ margin: Double) {
+        settings.novelHorizontalMargin = min(38, max(10, margin))
+        store.saveSettings(settings)
+    }
+
+    func updateNovelParagraphSpacing(_ spacing: Double) {
+        settings.novelParagraphSpacing = min(28, max(4, spacing))
+        store.saveSettings(settings)
+    }
+
+    func updateNovelPagedMode(_ paged: Bool) {
+        settings.novelPagedMode = paged
+        store.saveSettings(settings)
+    }
+
+    func updateComicReadingMode(_ mode: ComicReadingMode) {
+        settings.comicReadingMode = mode
+        store.saveSettings(settings)
+    }
+
+    func updateTtsSettings(rate: Float? = nil, pitch: Float? = nil, voiceId: String? = nil, autoNext: Bool? = nil) {
+        if let r = rate { settings.ttsSpeechRate = min(0.70, max(0.32, r)) }
+        if let p = pitch { settings.ttsPitch = min(1.5, max(0.7, p)) }
+        if let v = voiceId { settings.ttsVoiceId = v }
+        if let a = autoNext { settings.ttsAutoNextChapter = a }
+        store.saveSettings(settings)
+    }
+
+    func updateVideoPreferences(
+        defaultSpeed: Float? = nil,
+        autoNext: Bool? = nil,
+        skipIntroSec: Int? = nil,
+        skipOutroSec: Int? = nil,
+        customUserAgent: String? = nil,
+        showNsfw: Bool? = nil
+    ) {
+        if let s = defaultSpeed { settings.videoDefaultSpeed = s }
+        if let a = autoNext { settings.videoAutoNextEpisode = a }
+        if let si = skipIntroSec { settings.videoSkipIntroSec = max(0, min(300, si)) }
+        if let so = skipOutroSec { settings.videoSkipOutroSec = max(0, min(300, so)) }
+        if let ua = customUserAgent { settings.videoCustomUserAgent = ua }
+        if let nsfw = showNsfw { settings.showNsfwVideoSources = nsfw }
+        store.saveSettings(settings)
+    }
+
+    /// 将相对路径或绝对路径统一解析为当前沙箱可读取路径（供本地封面 / 本地漫画 / 本地视频使用）
+    func resolveLocalPath(_ raw: String?, fallbackSubfolder: String? = nil) -> String? {
+        store.resolveStoredPath(raw, fallbackSubfolder: fallbackSubfolder)?.path
+    }
+
     // MARK: - 文库双频道管理（小说与漫画彻底互不干涉）
 
     var activeDiscoverState: DiscoverChannelState {
@@ -305,6 +379,7 @@ final class ArchiveViewModel: ObservableObject {
             state.books = []
             state.selectedIndex = 0
             state.error = nil
+            state.verificationUrl = nil
             state.page = 1
             state.hasMore = false
         }
@@ -329,8 +404,8 @@ final class ArchiveViewModel: ObservableObject {
         loadDiscoverCategory(category, for: ch, source: source, page: 1)
     }
 
-    func refreshActiveDiscover() {
-        let ch = discoverChannel
+    func refreshActiveDiscover(for media: MediaType? = nil) {
+        let ch = media ?? discoverChannel
         let st = ch == .novel ? novelDiscover : comicDiscover
         guard let source = bookSources.first(where: { $0.bookSourceUrl == st.sourceId }) else {
             bootstrapChannelIfNeeded(ch)
@@ -361,6 +436,7 @@ final class ArchiveViewModel: ObservableObject {
             state.activeCategoryTitle = category.title
             state.isLoading = true
             state.error = nil
+            state.verificationUrl = nil
             if page == 1 { state.books = [] }
         }
 
@@ -384,11 +460,19 @@ final class ArchiveViewModel: ObservableObject {
                         state.books.append(contentsOf: enriched.filter { !existing.contains($0.id) })
                     }
                     state.page = page
-                    state.hasMore = !enriched.isEmpty && category.url.contains("{{page")
+                    state.hasMore = !enriched.isEmpty && (source.isBuiltinApi || category.url.contains("{{page"))
                     state.isLoading = false
                     if state.books.isEmpty {
                         state.error = "该分类暂未解析到书目，可尝试切换分类或在书源管理中通过网页验证。"
+                        state.verificationUrl = source.loginUrl ?? source.bookSourceUrl
                     }
+                }
+            } catch let verifyErr as SourceVerificationRequiredError {
+                guard !Task.isCancelled else { return }
+                self.updateChannelState(media) { state in
+                    state.isLoading = false
+                    state.error = verifyErr.reason
+                    state.verificationUrl = verifyErr.targetUrl
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -413,7 +497,7 @@ final class ArchiveViewModel: ObservableObject {
         }
     }
 
-    // MARK: - 书源导入、启停、删除与深度校验
+    // MARK: - 书源导入、启停、删除、单源调试与深度校验
 
     func importBookSources(fromText raw: String) {
         let parsed = BookSourceEngine.parseLegadoSourcesJson(raw)
@@ -441,6 +525,10 @@ final class ArchiveViewModel: ObservableObject {
     }
 
     func importCuratedSubscription(_ sub: CuratedBookSubscription) async {
+        if sub.isBuiltinPack {
+            mergeImportedBookSources(CuratedBookSubscription.builtinOpenBookSources)
+            return
+        }
         let urls = [sub.url, sub.mirrorUrl].compactMap { $0 }.filter { !$0.isEmpty }
         var lastErr: Error?
         for u in urls {
@@ -483,12 +571,72 @@ final class ArchiveViewModel: ObservableObject {
         }
         bookSources = Array(existingByUrl.values).sorted {
             if $0.enabled != $1.enabled { return $0.enabled && !$1.enabled }
+            if $0.weight != $1.weight { return $0.weight > $1.weight }
             return $0.bookSourceName.localizedCompare($1.bookSourceName) == .orderedAscending
         }
         store.saveBookSources(bookSources)
         showToast("已导入书源：新增 \(added) 个，更新 \(updated) 个")
         if novelDiscover.sourceId.isEmpty { bootstrapChannelIfNeeded(.novel) }
         if comicDiscover.sourceId.isEmpty { bootstrapChannelIfNeeded(.comic) }
+    }
+
+    func debugSource(_ source: LegadoBookSource, keyword: String) async -> [SourceDebugStep] {
+        await bookEngine.debugSource(source, keyword: keyword)
+    }
+
+    func debugBookSource(_ source: LegadoBookSource, keyword: String) async -> [SourceDebugStep] {
+        await debugSource(source, keyword: keyword)
+    }
+
+    func createBlankBookSource(mediaType: MediaType = .novel) -> LegadoBookSource {
+        LegadoBookSource(
+            bookSourceUrl: "https://example.com",
+            bookSourceName: "新建书源",
+            bookSourceGroup: mediaType == .comic ? "漫画" : "自定义",
+            bookSourceType: mediaType == .comic ? 2 : 0,
+            enabled: true,
+            enabledExplore: true
+        )
+    }
+
+    func batchSetBookSourcesEnabled(_ urls: Set<String>, enabled: Bool) {
+        guard !urls.isEmpty else { return }
+        var count = 0
+        for idx in bookSources.indices where urls.contains(bookSources[idx].bookSourceUrl) {
+            if bookSources[idx].enabled != enabled {
+                bookSources[idx].enabled = enabled
+                count += 1
+            }
+        }
+        store.saveBookSources(bookSources)
+        syncDiscoverAfterSourceMutation(affectedUrls: urls)
+        showToast(enabled ? "已批量启用 \(count) 个书源" : "已批量停用 \(count) 个书源")
+    }
+
+    func cachedExploreCategories(for source: LegadoBookSource) -> [ExploreCategory] {
+        if let cached = exploreCategoryCache[source.bookSourceUrl] {
+            return cached
+        }
+        let raw = (source.exploreUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.hasPrefix("@js:") && !raw.contains("<js>") {
+            return bookEngine.parseExploreCategories(source)
+        }
+        return []
+    }
+
+    func preloadExploreCategories(for sources: [LegadoBookSource]) {
+        let missing = sources.filter { exploreCategoryCache[$0.bookSourceUrl] == nil }
+        guard !missing.isEmpty else { return }
+        let engine = bookEngine
+        Task { [weak self] in
+            let computed: [(String, [ExploreCategory])] = await Task.detached(priority: .utility) {
+                missing.map { ($0.bookSourceUrl, engine.parseExploreCategories($0)) }
+            }.value
+            guard let self else { return }
+            for (u, cats) in computed {
+                self.exploreCategoryCache[u] = cats
+            }
+        }
     }
 
     func toggleBookSourceEnabled(_ sourceUrl: String) {
@@ -659,7 +807,6 @@ final class ArchiveViewModel: ObservableObject {
             case .needsAuth:
                 return health?.state == .needsAuth
             case .failed:
-                // 严格只匹配真正的 FAILED，不冤杀 SLOW
                 return health?.state == .failed
             case .enabled:
                 return src.enabled
@@ -669,7 +816,7 @@ final class ArchiveViewModel: ObservableObject {
         }
     }
 
-    // MARK: - 书架、本地书籍与阅读历史
+    // MARK: - 书架、全格式本地书籍（TXT / EPUB / CBZ）与阅读历史
 
     func isBookInShelf(_ book: BookItem) -> Bool {
         shelfBooks.contains { $0.id == book.id }
@@ -705,95 +852,56 @@ final class ArchiveViewModel: ObservableObject {
         }
     }
 
-    func importLocalNovelFile(from url: URL) {
-        do {
-            let savedUrl = try store.copyImportedFile(from: url, subfolder: "LocalBooks")
-            let data = try Data(contentsOf: savedUrl)
-            let text = BookSourceEngine.decodeText(data, response: URLResponse())
-            let chapters = Self.splitLocalNovelChapters(text: text)
-            let title = url.deletingPathExtension().lastPathComponent
-            let book = BookItem(
-                id: "local:\(savedUrl.lastPathComponent)",
-                title: title,
-                author: "本地导入",
-                mediaType: .novel,
-                status: "本地TXT · \(chapters.count)章",
-                catalogCode: BookSourceEngine.catalogCode(prefix: "LC", seed: savedUrl.lastPathComponent),
-                category: "本地文档",
-                description: String(text.prefix(160)).trimmingCharacters(in: .whitespacesAndNewlines),
-                coverUrl: nil,
-                coverReferer: nil,
-                sourceId: "local",
-                sourceName: "本地藏书",
-                bookUrl: savedUrl.path,
-                latestChapter: chapters.last?.title ?? "正文",
-                wordCount: "\(max(1, text.count / 1000))千字",
-                inShelf: true,
-                isLocal: true,
-                localFilePath: savedUrl.path,
-                lastChapterIndex: 0,
-                lastChapterTitle: chapters.first?.title ?? "正文",
-                totalChapters: chapters.count,
-                lastReadAt: Date().timeIntervalSince1970
-            )
-            localChapterCache[book.id] = chapters
-            localBooks.insert(book, at: 0)
-            store.saveLocalBooks(localBooks)
-            if !shelfBooks.contains(where: { $0.id == book.id }) {
-                shelfBooks.insert(book, at: 0)
-                store.saveShelfBooks(shelfBooks)
+    func importLocalBookFile(from url: URL) {
+        isImportingLocalBook = true
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let (book, parsed) = try await LocalBookImporter.importFile(from: url, store: self.store)
+                self.localContentCache[book.id] = parsed
+                self.localBooks.removeAll { $0.id == book.id }
+                self.localBooks.insert(book, at: 0)
+                self.store.saveLocalBooks(self.localBooks)
+                if !self.shelfBooks.contains(where: { $0.id == book.id }) {
+                    self.shelfBooks.insert(book, at: 0)
+                    self.store.saveShelfBooks(self.shelfBooks)
+                }
+                self.isImportingLocalBook = false
+                self.showToast("已导入本地 \(book.displayLocalFormat)《\(book.title)》（\(book.totalChapters) 章）")
+            } catch {
+                self.isImportingLocalBook = false
+                self.showToast("导入本地文档失败：\(error.localizedDescription)")
             }
-            showToast("已导入本地小说《\(title)》（\(chapters.count) 章）")
-        } catch {
-            showToast("导入本地文档失败：\(error.localizedDescription)")
         }
     }
 
     func deleteLocalBook(_ book: BookItem) {
         localBooks.removeAll { $0.id == book.id }
         shelfBooks.removeAll { $0.id == book.id }
-        if let p = book.localFilePath {
-            try? FileManager.default.removeItem(atPath: p)
+        store.removeStoredFile(relativeOrAbsolutePath: book.localFilePath, fallbackSubfolder: "LocalBooks")
+        if let cPath = book.coverFilePath {
+            store.removeStoredFile(relativeOrAbsolutePath: cPath, fallbackSubfolder: "LocalBooks")
         }
-        localChapterCache.removeValue(forKey: book.id)
+        localContentCache.removeValue(forKey: book.id)
         store.saveLocalBooks(localBooks)
         store.saveShelfBooks(shelfBooks)
         showToast("已删除本地文档「\(book.title)」")
     }
 
-    static func splitLocalNovelChapters(text: String) -> [(title: String, content: String)] {
-        let lines = text.components(separatedBy: .newlines)
-        let pattern = #"^\s*(第[零一二三四五六七八九十百千万0-9]+[章节回卷集部篇].*|Chapter\s+\d+.*|序章.*|楔子.*|尾声.*)$"#
-        let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+    // MARK: - 文库搜索（相关度评分 + 同名跨源聚合 + 持久化搜索历史）
 
-        var result: [(title: String, content: String)] = []
-        var curTitle = "序言 / 开始阅读"
-        var curLines: [String] = []
-
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            let range = NSRange(trimmed.startIndex..., in: trimmed)
-            if trimmed.count <= 42, regex?.firstMatch(in: trimmed, range: range) != nil {
-                if !curLines.isEmpty {
-                    result.append((curTitle, curLines.joined(separator: "\n\n")))
-                }
-                curTitle = trimmed
-                curLines = []
-            } else {
-                curLines.append(trimmed)
-            }
-        }
-        if !curLines.isEmpty {
-            result.append((curTitle, curLines.joined(separator: "\n\n")))
-        }
-        if result.isEmpty {
-            return [("正文", text)]
-        }
-        return result
+    var aggregatedBookSearchResults: [AggregatedSearchBook] {
+        let weights = Dictionary(uniqueKeysWithValues: bookSources.map { ($0.bookSourceUrl, $0.weight) })
+        return SearchRelevance.aggregate(
+            books: bookSearchResults,
+            query: bookSearchQuery,
+            matchMode: bookSearchMatchMode,
+            sortMode: bookSearchSortMode,
+            mediaFilter: bookSearchMediaFilter,
+            onlyWithCover: bookSearchOnlyWithCover,
+            sourceWeights: weights
+        )
     }
-
-    // MARK: - 文库搜索（持久化搜索历史）
 
     func searchBooks(_ rawQuery: String) {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -802,7 +910,7 @@ final class ArchiveViewModel: ObservableObject {
         recordBookSearchHistory(query)
 
         bookSearchTask?.cancel()
-        let enabledSources = bookSources.filter { $0.enabled && !($0.searchUrl ?? "").isEmpty }
+        let enabledSources = bookSources.filter { $0.enabled && ($0.isBuiltinApi || !($0.searchUrl ?? "").isEmpty) }
         guard !enabledSources.isEmpty else {
             showToast("请先在「我的 → 书源管理」导入并启用书源")
             return
@@ -814,12 +922,12 @@ final class ArchiveViewModel: ObservableObject {
 
         bookSearchTask = Task { [weak self] in
             guard let self else { return }
-            let maxConcurrent = max(4, min(16, self.settings.searchConcurrency))
+            let maxConcurrent = max(4, min(20, self.settings.searchConcurrency))
             await withTaskGroup(of: [BookItem].self) { group in
                 var idx = 0
                 while idx < min(maxConcurrent, enabledSources.count) {
                     let s = enabledSources[idx]
-                    group.addTask { (try? await self.bookEngine.searchSingleSource(s, query: query)) ?? [] }
+                    group.addTask { (try? await self.bookEngine.searchSingleSource(s, query: query, isBulk: true)) ?? [] }
                     idx += 1
                 }
                 var seen = Set<String>()
@@ -832,7 +940,7 @@ final class ArchiveViewModel: ObservableObject {
                     }
                     if idx < enabledSources.count {
                         let nextSrc = enabledSources[idx]
-                        group.addTask { (try? await self.bookEngine.searchSingleSource(nextSrc, query: query)) ?? [] }
+                        group.addTask { (try? await self.bookEngine.searchSingleSource(nextSrc, query: query, isBulk: true)) ?? [] }
                         idx += 1
                     }
                 }
@@ -863,7 +971,7 @@ final class ArchiveViewModel: ObservableObject {
         store.saveSettings(settings)
     }
 
-    // MARK: - 全网并发换源
+    // MARK: - 全网并发换源（繁简归一 + 书名去噪 + 搜作者 + 后台续搜保留结果）
 
     func startAltSourceSearch(for book: BookItem, forceRestart: Bool = false) {
         if !forceRestart && altSourceBook?.id == book.id && (isSearchingAltSources || !altSourceResults.isEmpty) {
@@ -873,7 +981,7 @@ final class ArchiveViewModel: ObservableObject {
         altSourceBook = book
         altSourceResults = []
         let targets = bookSources.filter {
-            $0.enabled && $0.mediaType == book.mediaType && !($0.searchUrl ?? "").isEmpty
+            $0.enabled && $0.mediaType == book.mediaType && ($0.isBuiltinApi || !($0.searchUrl ?? "").isEmpty)
         }
         altSourceChecked = 0
         altSourceTotal = targets.count
@@ -882,34 +990,48 @@ final class ArchiveViewModel: ObservableObject {
             return
         }
         isSearchingAltSources = true
-        let targetTitle = book.title
+        let cleanTitle = SearchRelevance.bestSwapQuery(for: book.title)
+        let cleanAuthor = book.author.trimmingCharacters(in: .whitespacesAndNewlines)
+        let searchKey = (altSearchByAuthor && !cleanAuthor.isEmpty && cleanAuthor != "未知作者" && cleanAuthor != "佚名")
+            ? cleanAuthor
+            : cleanTitle
+        let targetTitleNorm = SearchRelevance.normalizeKey(cleanTitle)
+        let targetAuthorNorm = SearchRelevance.normalizeKey(cleanAuthor)
 
         altSearchTask = Task { [weak self] in
             guard let self else { return }
-            let maxConcurrent = max(6, min(18, self.settings.searchConcurrency))
+            let maxConcurrent = max(6, min(20, self.settings.searchConcurrency))
             await withTaskGroup(of: [BookItem].self) { group in
                 var idx = 0
                 while idx < min(maxConcurrent, targets.count) {
                     let s = targets[idx]
-                    group.addTask { (try? await self.bookEngine.searchSingleSource(s, query: targetTitle)) ?? [] }
+                    group.addTask { (try? await self.bookEngine.searchSingleSource(s, query: searchKey, isBulk: true)) ?? [] }
                     idx += 1
                 }
+                var seen = Set<String>()
                 while let batch = await group.next() {
                     if Task.isCancelled { break }
                     self.altSourceChecked += 1
                     let matched = batch.filter { cand in
-                        if self.altStrictTitleMatch {
-                            return cand.title.localizedCaseInsensitiveCompare(targetTitle) == .orderedSame
+                        guard !SearchRelevance.isDirtyResult(cand) else { return false }
+                        let cTitle = SearchRelevance.normalizeKey(cand.title)
+                        let cAuthor = SearchRelevance.normalizeKey(cand.author)
+                        let ok: Bool
+                        if self.altSearchByAuthor && !targetAuthorNorm.isEmpty {
+                            ok = cAuthor.contains(targetAuthorNorm) || cTitle.contains(targetTitleNorm)
+                        } else if self.altStrictTitleMatch {
+                            ok = cTitle == targetTitleNorm
                         } else {
-                            return cand.title.localizedCaseInsensitiveContains(targetTitle) || targetTitle.localizedCaseInsensitiveContains(cand.title)
+                            ok = cTitle.contains(targetTitleNorm) || targetTitleNorm.contains(cTitle)
                         }
+                        return ok && seen.insert("\(cand.sourceId)|\(cand.bookUrl)").inserted
                     }
                     if !matched.isEmpty {
                         self.altSourceResults.append(contentsOf: matched)
                     }
                     if idx < targets.count {
                         let nextSrc = targets[idx]
-                        group.addTask { (try? await self.bookEngine.searchSingleSource(nextSrc, query: targetTitle)) ?? [] }
+                        group.addTask { (try? await self.bookEngine.searchSingleSource(nextSrc, query: searchKey, isBulk: true)) ?? [] }
                         idx += 1
                     }
                 }
@@ -950,10 +1072,11 @@ final class ArchiveViewModel: ObservableObject {
         openedBook = resolved
         openedChapters = []
         bookDetailError = nil
+        bookDetailVerifyUrl = nil
         recordBookHistory(resolved)
 
         if resolved.isLocal {
-            loadLocalChapters(for: resolved)
+            loadLocalChaptersAsync(for: resolved)
             return
         }
 
@@ -972,7 +1095,12 @@ final class ArchiveViewModel: ObservableObject {
                 self.isLoadingBookDetail = false
                 if chapters.isEmpty {
                     self.bookDetailError = "当前书源未解析到目录，可点击「网页验证」或「全网换源」。"
+                    self.bookDetailVerifyUrl = resolved.bookUrl
                 }
+            } catch let verifyErr as SourceVerificationRequiredError {
+                self.isLoadingBookDetail = false
+                self.bookDetailError = verifyErr.reason
+                self.bookDetailVerifyUrl = verifyErr.targetUrl
             } catch {
                 self.isLoadingBookDetail = false
                 self.bookDetailError = error.localizedDescription
@@ -980,23 +1108,26 @@ final class ArchiveViewModel: ObservableObject {
         }
     }
 
-    private func loadLocalChapters(for book: BookItem) {
-        if let cached = localChapterCache[book.id] {
-            openedChapters = cached.enumerated().map { i, item in
+    private func loadLocalChaptersAsync(for book: BookItem) {
+        if let cached = localContentCache[book.id] {
+            openedChapters = cached.chapters.enumerated().map { i, item in
                 ChapterItem(index: i, title: item.title, url: "local://\(i)")
             }
             return
         }
-        guard let path = book.localFilePath,
-              let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
-            bookDetailError = "本地文件不存在或已被移除"
-            return
-        }
-        let text = BookSourceEngine.decodeText(data, response: URLResponse())
-        let split = Self.splitLocalNovelChapters(text: text)
-        localChapterCache[book.id] = split
-        openedChapters = split.enumerated().map { i, item in
-            ChapterItem(index: i, title: item.title, url: "local://\(i)")
+        isLoadingBookDetail = true
+        Task { [weak self] in
+            guard let self else { return }
+            if let parsed = await LocalBookImporter.loadChapters(for: book, store: self.store) {
+                self.localContentCache[book.id] = parsed
+                self.openedChapters = parsed.chapters.enumerated().map { i, item in
+                    ChapterItem(index: i, title: item.title, url: "local://\(i)")
+                }
+                self.isLoadingBookDetail = false
+            } else {
+                self.isLoadingBookDetail = false
+                self.bookDetailError = "本地文件不存在或无法解析"
+            }
         }
     }
 
@@ -1012,16 +1143,33 @@ final class ArchiveViewModel: ObservableObject {
         readerChapterIndex = safeIdx
         let chapter = openedChapters[safeIdx]
         chapterError = nil
+        chapterVerifyUrl = nil
         updateReadingProgress(book: book, chapterIndex: safeIdx, chapterTitle: chapter.title, total: openedChapters.count)
 
         if book.isLocal {
-            if localChapterCache[book.id] == nil { loadLocalChapters(for: book) }
-            if let list = localChapterCache[book.id], safeIdx < list.count {
-                readerNovelText = list[safeIdx].content
-                readerComicImages = []
-                isLoadingChapter = false
-            } else {
-                chapterError = "无法读取本地章节"
+            isLoadingChapter = true
+            Task { [weak self] in
+                guard let self else { return }
+                let content: LocalBookImporter.LocalParsedContent?
+                if let hit = self.localContentCache[book.id] {
+                    content = hit
+                } else {
+                    let loaded = await LocalBookImporter.loadChapters(for: book, store: self.store)
+                    if let loaded { self.localContentCache[book.id] = loaded }
+                    content = loaded
+                }
+                if let parsed = content, safeIdx < parsed.chapters.count {
+                    let chData = parsed.chapters[safeIdx]
+                    self.readerNovelText = chData.text
+                    self.readerComicPages = chData.comicPaths.enumerated().map { idx, relPath in
+                        let abs = self.resolveLocalPath(relPath, fallbackSubfolder: "LocalBooks") ?? relPath
+                        return ComicPageItem(index: idx, url: "", headers: [:], localPath: abs)
+                    }
+                    self.isLoadingChapter = false
+                } else {
+                    self.isLoadingChapter = false
+                    self.chapterError = "无法读取本地章节"
+                }
             }
             return
         }
@@ -1033,19 +1181,25 @@ final class ArchiveViewModel: ObservableObject {
 
         isLoadingChapter = true
         readerNovelText = ""
-        readerComicImages = []
+        readerComicPages = []
         Task { [weak self] in
             guard let self else { return }
             do {
-                let (text, imgs) = try await bookEngine.fetchChapterContent(chapter: chapter, source: source)
+                let (text, pages) = try await bookEngine.fetchChapterContent(chapter: chapter, source: source, book: book)
                 self.readerNovelText = text
-                self.readerComicImages = imgs
+                self.readerComicPages = pages
                 self.isLoadingChapter = false
                 if book.mediaType == .novel && text.isEmpty {
                     self.chapterError = "正文为空，可能站点需要网页验证或已改版"
-                } else if book.mediaType == .comic && imgs.isEmpty {
-                    self.chapterError = "未解析到漫画图页"
+                    self.chapterVerifyUrl = chapter.url
+                } else if book.mediaType == .comic && pages.isEmpty {
+                    self.chapterError = "未解析到漫画图页，可尝试点击原网页验证或换源"
+                    self.chapterVerifyUrl = chapter.url
                 }
+            } catch let verifyErr as SourceVerificationRequiredError {
+                self.isLoadingChapter = false
+                self.chapterError = verifyErr.reason
+                self.chapterVerifyUrl = verifyErr.targetUrl
             } catch {
                 self.isLoadingChapter = false
                 self.chapterError = error.localizedDescription
@@ -1082,16 +1236,78 @@ final class ArchiveViewModel: ObservableObject {
         store.saveHistoryBooks(historyBooks)
     }
 
+    func removeBookHistoryItem(_ id: String) {
+        historyBooks.removeAll { $0.id == id }
+        store.saveHistoryBooks(historyBooks)
+    }
+
     func clearBookHistory() {
         historyBooks = []
         store.saveHistoryBooks([])
         showToast("已清空阅读浏览记录")
     }
 
-    // MARK: - 影视放映室（点播片库 + 独立直播频道 + 云盘配置）
+    // MARK: - 五大网盘登录状态与管理（全面委托 CloudDriveService）
+
+    func isCloudLoggedIn(_ provider: CloudDriveProvider) -> Bool {
+        _ = cloudCookieRevision
+        return CloudDriveService.shared.isLoggedIn(provider)
+    }
+
+    func isCloudDriveLoggedIn(_ provider: CloudDriveProvider) -> Bool {
+        isCloudLoggedIn(provider)
+    }
+
+    func cloudCredential(for provider: CloudDriveProvider) -> CloudDriveCredentialRecord {
+        _ = cloudCookieRevision
+        return CloudDriveService.shared.credential(for: provider)
+    }
+
+    func saveManualCloudCredential(provider: CloudDriveProvider, rawInput: String) -> (ok: Bool, message: String) {
+        let res = CloudDriveService.shared.saveManualCredential(provider: provider, rawInput: rawInput)
+        cloudCookieRevision += 1
+        showToast(res.message)
+        return (res.ok, res.message)
+    }
+
+    func verifyCloudAccount(_ provider: CloudDriveProvider) async -> (ok: Bool, detail: String) {
+        let res = await CloudDriveService.shared.verifyAccount(provider)
+        cloudCookieRevision += 1
+        showToast(res.detail)
+        return (res.ok, res.detail)
+    }
+
+    func verifyCloudDriveAccount(_ provider: CloudDriveProvider) async -> (ok: Bool, detail: String) {
+        await verifyCloudAccount(provider)
+    }
+
+    func clearCloudCredentials(provider: CloudDriveProvider? = nil) {
+        Task { [weak self] in
+            await CloudDriveService.shared.clearCredentials(provider: provider)
+            await MainActor.run {
+                self?.cloudCookieRevision += 1
+                self?.showToast(provider == nil ? "已清除全部网盘凭证" : "已清除\(provider!.displayName)登录凭证")
+            }
+        }
+    }
+
+    func clearCloudDriveCookies(provider: CloudDriveProvider? = nil) {
+        clearCloudCredentials(provider: provider)
+    }
+
+    func refreshCloudCookieRevision() {
+        Task { [weak self] in
+            await CloudDriveService.shared.syncFromWebViewCookies()
+            await MainActor.run {
+                self?.cloudCookieRevision += 1
+            }
+        }
+    }
+
+    // MARK: - 影视放映室（全协议点播 + 个人云盘目录 + 链接推送 + 多仓管理 + 独立直播）
 
     static func videoSourceRank(_ src: VideoSource) -> (Int, Int, String) {
-        let lowPenaltyKeywords = ["课堂", "小学", "初中", "高中", "少儿", "教育", "启蒙", "儿歌", "相声", "戏曲", "曲艺", "健身", "球星", "戏曲", "MV"]
+        let lowPenaltyKeywords = ["课堂", "小学", "初中", "高中", "少儿", "教育", "启蒙", "儿歌", "相声", "戏曲", "曲艺", "健身", "球星", "MV"]
         let isSecondary = lowPenaltyKeywords.contains { src.name.localizedCaseInsensitiveContains($0) } ? 1 : 0
         return (src.kind.sortPriority, isSecondary, src.name)
     }
@@ -1106,32 +1322,14 @@ final class ArchiveViewModel: ObservableObject {
         }
     }
 
-    func hasCloudDriveCookie(domainKeyword: String) -> Bool {
-        let cookies = HTTPCookieStorage.shared.cookies ?? []
-        return cookies.contains { c in
-            c.domain.localizedCaseInsensitiveContains(domainKeyword) && !c.value.isEmpty
-        }
+    var visibleVideoSources: [VideoSource] {
+        videoSources.filter { settings.showNsfwVideoSources || !$0.isNsfw }
     }
 
-    func clearCloudDriveCookies() {
-        let domains = ["quark.cn", "uc.cn", "alipan.com", "aliyundrive.com", "115.com", "baidu.com"]
-        if let cookies = HTTPCookieStorage.shared.cookies {
-            for c in cookies {
-                if domains.contains(where: { c.domain.localizedCaseInsensitiveContains($0) }) {
-                    HTTPCookieStorage.shared.deleteCookie(c)
-                }
-            }
-        }
-        cloudCookieRevision += 1
-        showToast("已清除所有网盘登录态 Cookie")
-    }
-
-    func refreshCloudCookieRevision() {
-        cloudCookieRevision += 1
-    }
-
-    var vodVideoSources: [VideoSource] { videoSources.filter { !$0.kind.isLive } }
-    var liveVideoSources: [VideoSource] { videoSources.filter { $0.kind.isLive } }
+    var allVodVideoSources: [VideoSource] { visibleVideoSources.filter { !$0.kind.isLive } }
+    var allLiveVideoSources: [VideoSource] { visibleVideoSources.filter { $0.kind.isLive } }
+    var vodVideoSources: [VideoSource] { visibleVideoSources.filter { !$0.kind.isLive && $0.enabled } }
+    var liveVideoSources: [VideoSource] { visibleVideoSources.filter { $0.kind.isLive && $0.enabled } }
 
     var activeVideoSource: VideoSource? {
         videoSources.first(where: { $0.id == activeVideoSourceId })
@@ -1141,34 +1339,138 @@ final class ArchiveViewModel: ObservableObject {
         videoSources.first(where: { $0.id == activeLiveSourceId })
     }
 
-    func importVideoConfig(urlOrText: String) async {
+    func toggleVideoSourceEnabled(_ sourceId: String) {
+        guard let idx = videoSources.firstIndex(where: { $0.id == sourceId }) else { return }
+        videoSources[idx].enabled.toggle()
+        let nowEnabled = videoSources[idx].enabled
+        let name = videoSources[idx].name
+        store.saveVideoSources(videoSources)
+        if !nowEnabled && activeVideoSourceId == sourceId {
+            activeVideoSourceId = vodVideoSources.first?.id ?? ""
+            videoFeed = []
+            videoCategories = []
+            videoFolderStack = []
+            if !activeVideoSourceId.isEmpty { loadVideoFeed(reset: true) }
+        }
+        if !nowEnabled && activeLiveSourceId == sourceId {
+            activeLiveSourceId = liveVideoSources.first?.id ?? ""
+            liveFeed = []
+            liveCategories = []
+            if !activeLiveSourceId.isEmpty { loadLiveFeed() }
+        }
+        showToast(nowEnabled ? "已启用「\(name)」" : "已停用「\(name)」")
+    }
+
+    func toggleShowNsfwVideoSources() {
+        settings.showNsfwVideoSources.toggle()
+        store.saveSettings(settings)
+    }
+
+    func updateVideoCustomUserAgent(_ ua: String) {
+        settings.videoCustomUserAgent = ua.trimmingCharacters(in: .whitespacesAndNewlines)
+        store.saveSettings(settings)
+    }
+
+    func syncVideoRepo(_ repo: VideoRepoRecord) async {
+        await importVideoConfig(urlOrText: repo.url, customName: repo.name)
+    }
+
+    func removeVideoRepo(_ repo: VideoRepoRecord, alsoDeleteSources: Bool = true) {
+        if alsoDeleteSources {
+            deleteVideoRepo(repo)
+        } else {
+            videoRepos.removeAll { $0.url == repo.url }
+            store.saveVideoRepos(videoRepos)
+            showToast("已移除仓库记录「\(repo.name)」")
+        }
+    }
+
+    func importVideoConfigFromFile(from url: URL) async {
+        let granted = url.startAccessingSecurityScopedResource()
+        defer { if granted { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else {
+            showToast("无法读取所选片源文件")
+            return
+        }
+        let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+        if url.pathExtension.lowercased() == "js" {
+            let name = url.deletingPathExtension().lastPathComponent
+            let src = VideoSource(
+                id: "localjs:\(name)",
+                name: name,
+                kind: text.contains("MProvider") ? .mangayomiJs : .tvboxJs,
+                baseUrl: "local://\(url.lastPathComponent)",
+                apiUrl: "local://\(url.lastPathComponent)",
+                extSpec: text,
+                notes: "本地 JS 扩展脚本"
+            )
+            videoSources.removeAll { $0.id == src.id }
+            videoSources.insert(src, at: 0)
+            store.saveVideoSources(videoSources)
+            selectVideoSource(src)
+            showToast("已导入本地 JS 影视源「\(name)」")
+            return
+        }
+        await importVideoConfig(urlOrText: text, customName: url.deletingPathExtension().lastPathComponent)
+    }
+
+    func importVideoConfig(urlOrText: String, customName: String = "") async {
         let trimmed = urlOrText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         do {
             let summary: VideoSourceEngine.ImportSummary
             if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
-                summary = try await videoEngine.importFromUrl(trimmed)
+                summary = try await videoEngine.importFromUrl(trimmed, customUserAgent: settings.videoCustomUserAgent)
             } else {
                 summary = VideoSourceEngine.parseAnyVideoConfig(raw: trimmed, sourceUrl: "clipboard://video")
             }
+            if !summary.multiRepoUrls.isEmpty {
+                lastMultiRepoCandidates = summary.multiRepoUrls
+            }
             if summary.sources.isEmpty {
                 if summary.skippedAndroidJarCount > 0 {
-                    showToast("该配置均为 Android DEX 私有插件（\(summary.skippedAndroidJarCount) 个），iOS 沙箱无法直接运行 DEX")
+                    showToast("该配置中有 \(summary.skippedAndroidJarCount) 个 Android 专属插件站，未解析出可用站点")
                 } else {
                     showToast("未识别到可用的影视站点或直播源")
                 }
                 return
             }
             var map = Dictionary(uniqueKeysWithValues: videoSources.map { ($0.id, $0) })
-            for s in summary.sources { map[s.id] = s }
+            for s in summary.sources {
+                var item = s
+                if trimmed.hasPrefix("http") && (item.repoUrl == nil || item.repoUrl?.isEmpty == true) {
+                    item.repoUrl = trimmed
+                }
+                map[item.id] = item
+            }
             videoSources = Self.sortVideoSources(Array(map.values))
             store.saveVideoSources(videoSources)
 
-            // 优先切换到刚导入的最高优先级正经电影/剧集点播源（如 金牌/文采秒播、王子/茉莉蓝光 APP、CMS、巴士动漫）
-            let sortedImported = Self.sortVideoSources(summary.sources)
-            if let preferredVod = sortedImported.first(where: { !$0.kind.isLive && $0.kind != .cloudDriveConfig && $0.kind != .doubanHot })
-                ?? sortedImported.first(where: { !$0.kind.isLive && $0.kind != .cloudDriveConfig })
-                ?? sortedImported.first(where: { !$0.kind.isLive }) {
+            // 记录已导入的仓库来源（便于一键刷新同步或按仓库删除）
+            if trimmed.hasPrefix("http") {
+                let repoTitle: String = {
+                    if !customName.isEmpty { return customName }
+                    if !summary.repoName.isEmpty { return summary.repoName }
+                    return URL(string: BookSourceEngine.normalizeUrl(trimmed))?.host ?? "影视仓库"
+                }()
+                let rec = VideoRepoRecord(
+                    url: trimmed,
+                    name: repoTitle,
+                    totalCount: summary.sources.count + summary.skippedAndroidJarCount,
+                    importedCount: summary.sources.count,
+                    lastSyncedAt: Date().timeIntervalSince1970
+                )
+                videoRepos.removeAll { $0.url == trimmed }
+                videoRepos.insert(rec, at: 0)
+                store.saveVideoRepos(videoRepos)
+            }
+
+            // 优先切换到刚导入的最高优先级正经影视点播源（如 金牌/文采秒播、玩偶4K、王子/茉莉蓝光 APP、巴士动漫）
+            let sortedImported = Self.sortVideoSources(summary.sources.filter { settings.showNsfwVideoSources || !$0.isNsfw })
+            if let preferredVod = sortedImported.first(where: {
+                !$0.kind.isLive && $0.kind != .cloudDriveConfig && $0.kind != .personalCloudDrive && $0.kind != .pushLink && $0.kind != .doubanHot
+            }) ?? sortedImported.first(where: { !$0.kind.isLive && $0.kind != .cloudDriveConfig })
+               ?? sortedImported.first(where: { !$0.kind.isLive }) {
                 selectVideoSource(preferredVod)
             } else if activeVideoSourceId.isEmpty, let firstAny = sortedImported.first {
                 selectVideoSource(firstAny)
@@ -1180,13 +1482,33 @@ final class ArchiveViewModel: ObservableObject {
             let vodCnt = summary.sources.filter { !$0.kind.isLive }.count
             let liveCnt = summary.sources.filter { $0.kind.isLive }.count
             if summary.skippedAndroidJarCount > 0 {
-                showToast("已导入 \(vodCnt) 个影视站 + \(liveCnt) 个直播源（跳过 \(summary.skippedAndroidJarCount) 个 Android JAR 站）")
+                showToast("已导入 \(vodCnt) 个影视站 + \(liveCnt) 个直播源（跳过 \(summary.skippedAndroidJarCount) 个 Android 私有站）")
             } else {
                 showToast("已导入 \(vodCnt) 个影视站 + \(liveCnt) 个直播源")
             }
         } catch {
             showToast("导入片源失败：\(error.localizedDescription)")
         }
+    }
+
+    func deleteVideoRepo(_ repo: VideoRepoRecord) {
+        videoRepos.removeAll { $0.url == repo.url }
+        store.saveVideoRepos(videoRepos)
+        videoSources.removeAll { $0.repoUrl == repo.url }
+        store.saveVideoSources(videoSources)
+        if !videoSources.contains(where: { $0.id == activeVideoSourceId }) {
+            activeVideoSourceId = vodVideoSources.first?.id ?? ""
+            videoFeed = []
+            videoCategories = []
+            if !activeVideoSourceId.isEmpty { loadVideoFeed(reset: true) }
+        }
+        if !videoSources.contains(where: { $0.id == activeLiveSourceId }) {
+            activeLiveSourceId = liveVideoSources.first?.id ?? ""
+            liveFeed = []
+            liveCategories = []
+            if !activeLiveSourceId.isEmpty { loadLiveFeed() }
+        }
+        showToast("已移除仓库「\(repo.name)」及其关联站点")
     }
 
     func selectVideoSource(_ source: VideoSource) {
@@ -1199,12 +1521,62 @@ final class ArchiveViewModel: ObservableObject {
         store.saveSettings(settings)
         activeVideoCategoryId = ""
         videoCategories = []
+        videoFolderStack = []
         loadVideoFeed(reset: true)
     }
 
     func selectVideoCategory(_ catId: String) {
         activeVideoCategoryId = catId
+        videoFolderStack = []
         loadVideoFeed(reset: true)
+    }
+
+    func enterVideoFolder(_ item: VideoItem) {
+        videoFolderStack.append((id: item.link, title: item.title))
+        loadVideoFeed(reset: true)
+    }
+
+    func popVideoFolder() {
+        guard !videoFolderStack.isEmpty else { return }
+        videoFolderStack.removeLast()
+        loadVideoFeed(reset: true)
+    }
+
+    func popToVideoRootFolder() {
+        guard !videoFolderStack.isEmpty else { return }
+        videoFolderStack.removeAll()
+        loadVideoFeed(reset: true)
+    }
+
+    /// 推送直链或网盘分享链接立即构造可播放 VideoItem
+    func makePushedVideoItem(from rawText: String) -> VideoItem? {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let shares = CloudDriveService.extractShareUrls(from: trimmed)
+        if let first = shares.first {
+            return VideoItem(
+                id: "push:\(VideoSourceEngine.stableHash(first.url))",
+                title: "\(first.provider.displayName)分享放映",
+                catalogCode: BookSourceEngine.catalogCode(prefix: "PS", seed: first.url),
+                link: trimmed,
+                sourceId: activeVideoSourceId.isEmpty ? "push_local" : activeVideoSourceId,
+                sourceName: "\(first.provider.shortName)分享推送",
+                status: "网盘直连"
+            )
+        }
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+            let name = URL(string: trimmed)?.deletingPathExtension().lastPathComponent ?? "推送视频"
+            return VideoItem(
+                id: "push:\(VideoSourceEngine.stableHash(trimmed))",
+                title: name.isEmpty ? "推送直链放映" : name,
+                catalogCode: BookSourceEngine.catalogCode(prefix: "PS", seed: trimmed),
+                link: trimmed,
+                sourceId: activeVideoSourceId.isEmpty ? "push_local" : activeVideoSourceId,
+                sourceName: "直链推送",
+                status: "直链"
+            )
+        }
+        return nil
     }
 
     func selectLiveSource(_ source: VideoSource) {
@@ -1257,6 +1629,7 @@ final class ArchiveViewModel: ObservableObject {
             activeVideoSourceId = vodVideoSources.first?.id ?? ""
             videoFeed = []
             videoCategories = []
+            videoFolderStack = []
             if !activeVideoSourceId.isEmpty { loadVideoFeed(reset: true) }
         }
         if activeLiveSourceId == sourceId {
@@ -1272,13 +1645,16 @@ final class ArchiveViewModel: ObservableObject {
         videoFeedTask?.cancel()
         liveFeedTask?.cancel()
         videoSources = []
+        videoRepos = []
         activeVideoSourceId = ""
         activeLiveSourceId = ""
         videoCategories = []
+        videoFolderStack = []
         videoFeed = []
         liveCategories = []
         liveFeed = []
         store.saveVideoSources([])
+        store.saveVideoRepos([])
         showToast("已清空所有影视与直播站点")
     }
 
@@ -1288,7 +1664,7 @@ final class ArchiveViewModel: ObservableObject {
             videoFeed = []
             return
         }
-        if source.kind == .cloudDriveConfig {
+        if source.kind == .cloudDriveConfig || source.kind == .pushLink {
             videoCategories = []
             videoFeed = []
             videoError = nil
@@ -1297,6 +1673,7 @@ final class ArchiveViewModel: ObservableObject {
             return
         }
         let nextPage = reset ? 1 : (videoPage + 1)
+        let currentFolderId = videoFolderStack.last?.id ?? ""
         isLoadingVideos = true
         videoError = nil
         if reset { videoFeed = [] }
@@ -1307,7 +1684,8 @@ final class ArchiveViewModel: ObservableObject {
                 let (cats, items, hasMore) = try await videoEngine.fetchFeed(
                     source: source,
                     categoryId: self.activeVideoCategoryId,
-                    page: nextPage
+                    page: nextPage,
+                    folderId: currentFolderId
                 )
                 guard !Task.isCancelled else { return }
                 if !cats.isEmpty && self.videoCategories.isEmpty {
@@ -1323,7 +1701,9 @@ final class ArchiveViewModel: ObservableObject {
                 self.videoHasMore = hasMore
                 self.isLoadingVideos = false
                 if self.videoFeed.isEmpty {
-                    self.videoError = "当前站点暂未返回片单，可切换站点或刷新重试"
+                    self.videoError = source.kind == .personalCloudDrive
+                        ? "当前云盘目录暂无视频文件，或请先前往「配置中心」完成该网盘登录。"
+                        : "当前站点暂未返回片单，可切换站点或刷新重试"
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -1343,28 +1723,73 @@ final class ArchiveViewModel: ObservableObject {
         store.saveSettings(settings)
 
         videoSearchTask?.cancel()
-        let targets = Self.sortVideoSources(videoSources.filter {
-            $0.enabled && !$0.kind.isLive && $0.kind != .cloudDriveConfig && $0.kind != .doubanHot
+        let targets = Self.sortVideoSources(visibleVideoSources.filter {
+            $0.enabled && $0.searchable && !$0.kind.isLive && $0.kind != .cloudDriveConfig && $0.kind != .personalCloudDrive && $0.kind != .pushLink && $0.kind != .doubanHot
         })
+        let localMatched = localVideos.filter { $0.title.localizedCaseInsensitiveContains(query) }
+        videoSearchResults = localMatched
+
         guard !targets.isEmpty else {
-            showToast("请先导入支持搜索的影视点播片源")
+            if localMatched.isEmpty { showToast("请先导入支持搜索的影视点播片源") }
             return
         }
-        videoSearchResults = []
         isSearchingVideos = true
+        videoSearchChecked = 0
+        videoSearchTotal = targets.count
+
         videoSearchTask = Task { [weak self] in
             guard let self else { return }
+            let engine = self.videoEngine
+            let maxConcurrent = max(6, min(14, self.settings.searchConcurrency))
+            var seen = Set(localMatched.map { "\($0.sourceId)|\($0.link)|\($0.title)" })
             await withTaskGroup(of: [VideoItem].self) { group in
-                for src in targets.prefix(12) {
-                    group.addTask { (try? await self.videoEngine.fetchFeed(source: src, page: 1, query: query).items) ?? [] }
+                var idx = 0
+                while idx < min(maxConcurrent, targets.count) {
+                    let src = targets[idx]
+                    group.addTask { await Self.searchSingleVideoSourceWithTimeout(engine: engine, src: src, query: query) }
+                    idx += 1
                 }
-                for await batch in group {
+                while let batch = await group.next() {
                     if Task.isCancelled { break }
-                    self.videoSearchResults.append(contentsOf: batch)
+                    self.videoSearchChecked += 1
+                    let unique = batch.filter { seen.insert("\($0.sourceId)|\($0.link)|\($0.title)").inserted }
+                    if !unique.isEmpty {
+                        self.videoSearchResults.append(contentsOf: unique)
+                    }
+                    if idx < targets.count {
+                        let nextSrc = targets[idx]
+                        group.addTask { await Self.searchSingleVideoSourceWithTimeout(engine: engine, src: nextSrc, query: query) }
+                        idx += 1
+                    }
                 }
             }
             self.isSearchingVideos = false
         }
+    }
+
+    private nonisolated static func searchSingleVideoSourceWithTimeout(engine: VideoSourceEngine, src: VideoSource, query: String) async -> [VideoItem] {
+        await withTaskGroup(of: [VideoItem].self) { g in
+            g.addTask {
+                (try? await engine.fetchFeed(source: src, page: 1, query: query).items) ?? []
+            }
+            g.addTask {
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
+                return []
+            }
+            let first = await g.next() ?? []
+            g.cancelAll()
+            return first
+        }
+    }
+
+    func stopVideoSearch() {
+        videoSearchTask?.cancel()
+        isSearchingVideos = false
+    }
+
+    func removeVideoSearchHistory(_ keyword: String) {
+        settings.videoSearchHistory.removeAll { $0 == keyword }
+        store.saveSettings(settings)
     }
 
     func clearVideoSearchHistory() {
@@ -1385,15 +1810,30 @@ final class ArchiveViewModel: ObservableObject {
         store.saveVideoWatchlist(videoWatchlist)
     }
 
-    func recordVideoHistory(_ item: VideoItem, episodeIndex: Int, episodeTitle: String, positionSec: Double) {
+    func recordVideoHistory(_ item: VideoItem, episodeIndex: Int, episodeTitle: String, positionSec: Double, durationSec: Double = 0) {
         var copy = item
         copy.lastEpisodeIndex = episodeIndex
         copy.lastEpisodeTitle = episodeTitle
         copy.lastPositionSec = positionSec
+        if durationSec > 1 { copy.lastDurationSec = durationSec }
         copy.lastWatchedAt = Date().timeIntervalSince1970
         videoHistory.removeAll { $0.id == item.id }
         videoHistory.insert(copy, at: 0)
-        videoHistory = Array(videoHistory.prefix(60))
+        videoHistory = Array(videoHistory.prefix(80))
+        store.saveVideoHistory(videoHistory)
+
+        if let wIdx = videoWatchlist.firstIndex(where: { $0.id == item.id }) {
+            videoWatchlist[wIdx].lastEpisodeIndex = episodeIndex
+            videoWatchlist[wIdx].lastEpisodeTitle = episodeTitle
+            videoWatchlist[wIdx].lastPositionSec = positionSec
+            if durationSec > 1 { videoWatchlist[wIdx].lastDurationSec = durationSec }
+            videoWatchlist[wIdx].lastWatchedAt = copy.lastWatchedAt
+            store.saveVideoWatchlist(videoWatchlist)
+        }
+    }
+
+    func removeVideoHistoryItem(_ id: String) {
+        videoHistory.removeAll { $0.id == id }
         store.saveVideoHistory(videoHistory)
     }
 
@@ -1405,18 +1845,18 @@ final class ArchiveViewModel: ObservableObject {
 
     func importLocalVideoFile(from url: URL) {
         do {
-            let saved = try store.copyImportedFile(from: url, subfolder: "LocalVideos")
+            let (saved, relPath) = try store.copyImportedFile(from: url, subfolder: "LocalVideos")
             let title = url.deletingPathExtension().lastPathComponent
             let item = VideoItem(
                 id: "localvid:\(saved.lastPathComponent)",
                 title: title,
                 catalogCode: BookSourceEngine.catalogCode(prefix: "LV", seed: saved.lastPathComponent),
-                link: saved.absoluteString,
+                link: relPath,
                 sourceId: "local",
                 sourceName: "本地放映",
                 status: saved.pathExtension.uppercased(),
                 isLocal: true,
-                localFilePath: saved.path,
+                localFilePath: relPath,
                 lastWatchedAt: Date().timeIntervalSince1970
             )
             localVideos.insert(item, at: 0)
@@ -1429,14 +1869,12 @@ final class ArchiveViewModel: ObservableObject {
 
     func deleteLocalVideo(_ item: VideoItem) {
         localVideos.removeAll { $0.id == item.id }
-        if let p = item.localFilePath {
-            try? FileManager.default.removeItem(atPath: p)
-        }
+        store.removeStoredFile(relativeOrAbsolutePath: item.localFilePath, fallbackSubfolder: "LocalVideos")
         store.saveLocalVideos(localVideos)
         showToast("已删除本地视频")
     }
 
-    // MARK: - 书源编辑保存 & 全量备份导入导出（支持跨端无缝迁移）
+    // MARK: - 书源编辑保存 & 全量备份导入导出
 
     func saveEditedBookSource(_ edited: LegadoBookSource, originalUrl: String?) {
         let cleanUrl = edited.bookSourceUrl.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1458,7 +1896,7 @@ final class ArchiveViewModel: ObservableObject {
     }
 
     struct ArchiveBackupBundle: Codable {
-        var version: String = "ios-1.0"
+        var version: String = "ios-2.1"
         var exportedAt: TimeInterval = Date().timeIntervalSince1970
         var bookSources: [LegadoBookSource] = []
         var videoSources: [VideoSource] = []
@@ -1502,9 +1940,9 @@ final class ArchiveViewModel: ObservableObject {
             if !backup.videoSources.isEmpty {
                 var vMap = Dictionary(uniqueKeysWithValues: videoSources.map { ($0.id, $0) })
                 for v in backup.videoSources { vMap[v.id] = v }
-                videoSources = Array(vMap.values)
+                videoSources = Self.sortVideoSources(Array(vMap.values))
                 store.saveVideoSources(videoSources)
-                if activeVideoSourceId.isEmpty, let f = videoSources.first { selectVideoSource(f) }
+                if activeVideoSourceId.isEmpty, let f = vodVideoSources.first { selectVideoSource(f) }
             }
             if !backup.shelfBooks.isEmpty {
                 var bMap = Dictionary(uniqueKeysWithValues: shelfBooks.map { ($0.id, $0) })
@@ -1521,7 +1959,6 @@ final class ArchiveViewModel: ObservableObject {
             showToast("已恢复备份：书源 \(backup.bookSources.count) / 片源 \(backup.videoSources.count) / 书架 \(backup.shelfBooks.count)")
             return
         }
-        // 回退按普通 Legado 书源 JSON 导入
         if let text = String(data: data, encoding: .utf8) {
             importBookSources(fromText: text)
         } else {
@@ -1529,9 +1966,59 @@ final class ArchiveViewModel: ObservableObject {
         }
     }
 
-    // MARK: - 打开内置网页验证并在完成后自动同步 Cookie + 单源复测
+    // MARK: - 内置网页认证与定向自动重试路由
 
-    func openWebAuth(title: String, url: String, retrySourceUrl: String? = nil) {
-        activeWebAuth = WebAuthContext(title: title, url: url, sourceUrlForRetry: retrySourceUrl)
+    func openWebAuth(
+        title: String,
+        url: String,
+        hint: String? = nil,
+        desktopMode: Bool = false,
+        customUserAgent: String? = nil,
+        retrySourceUrl: String? = nil,
+        retryTarget: WebAuthRetryTarget = .none
+    ) {
+        let effectiveTarget: WebAuthRetryTarget
+        if retryTarget != .none {
+            effectiveTarget = retryTarget
+        } else if let src = retrySourceUrl {
+            effectiveTarget = .sourceCheck(src)
+        } else {
+            effectiveTarget = .none
+        }
+        activeWebAuth = WebAuthContext(
+            title: title,
+            url: url,
+            hint: hint,
+            desktopMode: desktopMode,
+            customUserAgent: customUserAgent,
+            sourceUrlForRetry: retrySourceUrl,
+            retryTarget: effectiveTarget
+        )
+    }
+
+    func handleWebAuthRetry(for target: WebAuthRetryTarget, fallbackSourceUrl: String? = nil) {
+        refreshCloudCookieRevision()
+        switch target {
+        case .none:
+            if let src = fallbackSourceUrl { checkSourceByUrl(src) }
+        case .sourceCheck(let srcUrl):
+            checkSourceByUrl(srcUrl)
+        case .discover(let media):
+            refreshActiveDiscover(for: media)
+        case .bookDetail:
+            if let b = openedBook { openBookDetail(b) }
+        case .readerChapter:
+            loadReaderChapter(index: readerChapterIndex)
+        case .cloudConfig(let provider):
+            if let p = provider {
+                Task { _ = await verifyCloudAccount(p) }
+            }
+        case .videoFeed:
+            loadVideoFeed(reset: true)
+        }
+    }
+
+    func handleWebAuthRetry(_ ctx: WebAuthContext) {
+        handleWebAuthRetry(for: ctx.retryTarget, fallbackSourceUrl: ctx.sourceUrlForRetry)
     }
 }

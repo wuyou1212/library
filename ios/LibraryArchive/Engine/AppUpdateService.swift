@@ -13,7 +13,7 @@ struct IOSReleaseInfo: Identifiable {
     let currentVersionName: String
     let currentBuildNumber: Int
 
-    /// 返回官方直连或干净备用镜像链接（彻底移除会被 Safari 标红的域名）
+    /// 返回官方直连或干净备用镜像链接
     func downloadUrl(useChinaMirror: Bool) -> String {
         if useChinaMirror && rawDownloadUrl.hasPrefix("https://github.com/") {
             return "https://gh-proxy.com/\(rawDownloadUrl)"
@@ -38,9 +38,114 @@ struct IOSReleaseInfo: Identifiable {
     }
 }
 
-/// iOS 应用内查更与原生流式下载更新服务（v1.2.1）：
-/// - 优先 GitHub 官方直连，无代理时自动无缝回退至干净镜像 (`gh-proxy.com` / `gh-proxy.org`)；
-/// - 支持在 App 内直接流式下载 `.ipa`（带实时进度 + ZIP/IPA 文件头校验），下完一键存「文件」或发送给签名工具，彻底绕开 Safari 红屏拦截。
+/// 专用块级下载代理（使用 URLSessionDownloadTask，彻底修复 16 秒资源超时与逐字节下载慢问题）
+private final class IpaDownloadDelegate: NSObject, URLSessionDownloadDelegate {
+    private let destUrl: URL
+    private let expectedTotal: Int64
+    private let onProgress: @Sendable (Int64, Int64) -> Void
+    private var continuation: CheckedContinuation<URL, Error>?
+    private let lock = NSLock()
+    private var lastTick = Date.distantPast
+    private let tlsDelegate = LenientTLSDelegate()
+
+    init(
+        destUrl: URL,
+        expectedTotal: Int64,
+        onProgress: @escaping @Sendable (Int64, Int64) -> Void
+    ) {
+        self.destUrl = destUrl
+        self.expectedTotal = expectedTotal
+        self.onProgress = onProgress
+    }
+
+    func start(request: URLRequest) async throws -> URL {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 30
+        cfg.timeoutIntervalForResource = 600 // 10 分钟大文件资源超时
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let dlSession = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                lock.lock()
+                self.continuation = cont
+                lock.unlock()
+                let task = dlSession.downloadTask(with: request)
+                task.resume()
+            }
+        } onCancel: {
+            dlSession.invalidateAndCancel()
+        }
+    }
+
+    private func finish(_ result: Result<URL, Error>) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        lock.unlock()
+        cont?.resume(with: result)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        tlsDelegate.urlSession(session, didReceive: challenge, completionHandler: completionHandler)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : expectedTotal
+        let now = Date()
+        if now.timeIntervalSince(lastTick) >= 0.1 {
+            lastTick = now
+            onProgress(totalBytesWritten, total)
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        defer { session.finishTasksAndInvalidate() }
+        if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            finish(.failure(NSError(domain: "AppUpdateService", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])))
+            return
+        }
+        do {
+            let attrs = try FileManager.default.attributesOfItem(atPath: location.path)
+            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            let handle = try FileHandle(forReadingFrom: location)
+            let header = handle.readData(ofLength: 2)
+            try? handle.close()
+
+            // 校验有效 IPA（ZIP 文件头 0x50 0x4B 'PK'，且大于 512 KB）
+            guard size > 512 * 1024, header.count == 2, header[0] == 0x50, header[1] == 0x4B else {
+                finish(.failure(NSError(domain: "AppUpdateService", code: -3, userInfo: [NSLocalizedDescriptionKey: "下载内容非有效 IPA 文件，自动切换备用线路"])))
+                return
+            }
+            if FileManager.default.fileExists(atPath: destUrl.path) {
+                try? FileManager.default.removeItem(at: destUrl)
+            }
+            try FileManager.default.moveItem(at: location, to: destUrl)
+            onProgress(size, max(expectedTotal, size))
+            finish(.success(destUrl))
+        } catch {
+            finish(.failure(error))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        defer { session.finishTasksAndInvalidate() }
+        if let error {
+            finish(.failure(error))
+        }
+    }
+}
+
+/// iOS 应用内查更与原生分块下载更新服务（v2.1.0）
 final class AppUpdateService {
     static let githubRepo = "wuyou1212/library"
     static let releasePageUrl = "https://github.com/\(githubRepo)/releases/latest"
@@ -53,18 +158,18 @@ final class AppUpdateService {
     private let tlsDelegate = LenientTLSDelegate()
     private lazy var session: URLSession = {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 8
-        cfg.timeoutIntervalForResource = 16
+        cfg.timeoutIntervalForRequest = 10
+        cfg.timeoutIntervalForResource = 20
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: cfg, delegate: tlsDelegate, delegateQueue: nil)
     }()
 
     static var currentVersionName: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.1.0"
     }
 
     static var currentBuildNumber: Int {
-        Int((Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "5") ?? 5
+        Int((Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "6") ?? 6
     }
 
     func checkForUpdate() async throws -> IOSReleaseInfo {
@@ -79,7 +184,7 @@ final class AppUpdateService {
         for urlStr in candidates {
             guard let url = URL(string: urlStr) else { continue }
             var req = URLRequest(url: url)
-            req.timeoutInterval = 8
+            req.timeoutInterval = 10
             req.setValue("LibraryArchive-iOS/\(curVer)", forHTTPHeaderField: "User-Agent")
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             do {
@@ -99,7 +204,7 @@ final class AppUpdateService {
         throw lastErr ?? NSError(domain: "AppUpdateService", code: -1, userInfo: [NSLocalizedDescriptionKey: "暂时无法连接更新服务器，请检查网络后重试"])
     }
 
-    /// 在应用内直接下载新版 `.ipa` 到本地文件（自动多线路容错 + 实时进度 + PK 文件头完整性校验）
+    /// 在应用内直接下载新版 `.ipa` 到本地文件（URLSessionDownloadTask + 10 分钟超时 + 自动多线路容错 + PK 文件头校验）
     func downloadIpaInApp(
         info: IOSReleaseInfo,
         preferMirrorFirst: Bool,
@@ -122,83 +227,17 @@ final class AppUpdateService {
 
         for urlStr in urls {
             guard let url = URL(string: urlStr) else { continue }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 30
+            req.setValue("LibraryArchive-iOS/\(Self.currentVersionName)", forHTTPHeaderField: "User-Agent")
             do {
-                let downloaded = try await performSingleFileDownload(
-                    from: url,
-                    destUrl: destUrl,
-                    expectedTotal: info.sizeBytes,
-                    onProgress: onProgress
-                )
-                return downloaded
+                let runner = IpaDownloadDelegate(destUrl: destUrl, expectedTotal: info.sizeBytes, onProgress: onProgress)
+                return try await runner.start(request: req)
             } catch {
                 lastError = error
             }
         }
         throw lastError ?? NSError(domain: "AppUpdateService", code: -2, userInfo: [NSLocalizedDescriptionKey: "所有下载线路均未成功，请切换网络后重试"])
-    }
-
-    private func performSingleFileDownload(
-        from url: URL,
-        destUrl: URL,
-        expectedTotal: Int64,
-        onProgress: @escaping @Sendable (Int64, Int64) -> Void
-    ) async throws -> URL {
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 30
-        req.setValue("LibraryArchive-iOS/\(Self.currentVersionName)", forHTTPHeaderField: "User-Agent")
-
-        let (asyncBytes, resp) = try await session.bytes(for: req)
-        if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw NSError(domain: "AppUpdateService", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
-        }
-
-        let total = resp.expectedContentLength > 0 ? resp.expectedContentLength : expectedTotal
-        let partUrl = destUrl.appendingPathExtension("part")
-        if FileManager.default.fileExists(atPath: partUrl.path) {
-            try? FileManager.default.removeItem(at: partUrl)
-        }
-        FileManager.default.createFile(atPath: partUrl.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: partUrl)
-        defer { try? handle.close() }
-
-        var buffer = Data()
-        buffer.reserveCapacity(65536)
-        var written: Int64 = 0
-        var headerBytes = Data()
-        var lastTick = Date.distantPast
-
-        for try await byte in asyncBytes {
-            if headerBytes.count < 2 { headerBytes.append(byte) }
-            buffer.append(byte)
-            if buffer.count >= 32768 {
-                handle.write(buffer)
-                written += Int64(buffer.count)
-                buffer.removeAll(keepingCapacity: true)
-                let now = Date()
-                if now.timeIntervalSince(lastTick) >= 0.12 {
-                    lastTick = now
-                    onProgress(written, total)
-                }
-            }
-        }
-        if !buffer.isEmpty {
-            handle.write(buffer)
-            written += Int64(buffer.count)
-            buffer.removeAll()
-        }
-        onProgress(written, max(total, written))
-
-        // 校验有效 IPA（实质为 ZIP，前两字节必为 0x50 0x4B 'PK'，且大于 500 KB）
-        guard written > 512 * 1024, headerBytes.count == 2, headerBytes[0] == 0x50, headerBytes[1] == 0x4B else {
-            try? FileManager.default.removeItem(at: partUrl)
-            throw NSError(domain: "AppUpdateService", code: -3, userInfo: [NSLocalizedDescriptionKey: "下载内容非有效 IPA 文件，自动切换备用线路"])
-        }
-
-        if FileManager.default.fileExists(atPath: destUrl.path) {
-            try? FileManager.default.removeItem(at: destUrl)
-        }
-        try FileManager.default.moveItem(at: partUrl, to: destUrl)
-        return destUrl
     }
 
     private static func parseManifest(
@@ -281,7 +320,8 @@ final class AppUpdateService {
 
     @MainActor
     static func openInstallerScheme(schemePrefix: String, ipaUrl: String) -> Bool {
-        let encoded = ipaUrl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ipaUrl
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        let encoded = ipaUrl.addingPercentEncoding(withAllowedCharacters: allowed) ?? ipaUrl
         guard let target = URL(string: "\(schemePrefix)\(encoded)") else { return false }
         if UIApplication.shared.canOpenURL(target) {
             UIApplication.shared.open(target)

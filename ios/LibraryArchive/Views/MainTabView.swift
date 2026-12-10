@@ -36,7 +36,7 @@ enum ArchiveRoute: Hashable {
     case browseHistory
 }
 
-/// 图书馆主框架：5 Tab + 液态玻璃浮动胶囊底栏 + 统一路由 + 内置网页验证弹窗
+/// 图书馆主框架：5 Tab 保活切换 + 液态玻璃浮动胶囊底栏 + 统一路由 + 内置桌面网页验证与回跳重试
 struct MainTabView: View {
     @EnvironmentObject var vm: ArchiveViewModel
     @State private var selectedTab: AppMainTab = .discover
@@ -47,33 +47,47 @@ struct MainTabView: View {
     var body: some View {
         NavigationStack(path: $path) {
             ZStack(alignment: .bottom) {
-                Group {
-                    switch selectedTab {
-                    case .discover:
-                        DiscoverView(
-                            onOpenBook: { path.append(.bookDetail($0)) },
-                            onOpenSearch: { path.append(.bookSearch) },
-                            onOpenSourceManager: { path.append(.sourceManager) }
-                        )
-                    case .cinema:
-                        VideoCinemaView(
-                            onOpenVideoSearch: { path.append(.videoSearch) }
-                        )
-                    case .shelf:
-                        BookshelfView(
-                            onOpenBook: { path.append(.bookDetail($0)) },
-                            onOpenSearch: { path.append(.bookSearch) }
-                        )
-                    case .local:
-                        LocalArchiveView(
-                            onOpenBook: { path.append(.bookDetail($0)) }
-                        )
-                    case .profile:
-                        ProfileView(
-                            onOpenSourceManager: { path.append(.sourceManager) },
-                            onOpenBrowseHistory: { path.append(.browseHistory) }
-                        )
-                    }
+                // 保持 5 个主 Tab 视图状态存活，切换 Tab 时保留列表位置、子标签页与输入状态
+                ZStack {
+                    DiscoverView(
+                        onOpenBook: { path.append(.bookDetail($0)) },
+                        onOpenSearch: { path.append(.bookSearch) },
+                        onOpenSourceManager: { path.append(.sourceManager) }
+                    )
+                    .opacity(selectedTab == .discover ? 1 : 0)
+                    .allowsHitTesting(selectedTab == .discover)
+                    .zIndex(selectedTab == .discover ? 1 : 0)
+
+                    VideoCinemaView(
+                        onOpenVideoSearch: { path.append(.videoSearch) }
+                    )
+                    .opacity(selectedTab == .cinema ? 1 : 0)
+                    .allowsHitTesting(selectedTab == .cinema)
+                    .zIndex(selectedTab == .cinema ? 1 : 0)
+
+                    BookshelfView(
+                        onOpenBook: { path.append(.bookDetail($0)) },
+                        onOpenSearch: { path.append(.bookSearch) }
+                    )
+                    .opacity(selectedTab == .shelf ? 1 : 0)
+                    .allowsHitTesting(selectedTab == .shelf)
+                    .zIndex(selectedTab == .shelf ? 1 : 0)
+
+                    LocalArchiveView(
+                        onOpenBook: { path.append(.bookDetail($0)) }
+                    )
+                    .opacity(selectedTab == .local ? 1 : 0)
+                    .allowsHitTesting(selectedTab == .local)
+                    .zIndex(selectedTab == .local ? 1 : 0)
+
+                    ProfileView(
+                        onOpenSourceManager: { path.append(.sourceManager) },
+                        onOpenBrowseHistory: { path.append(.browseHistory) },
+                        onOpenVideoTab: { selectedTab = .cinema }
+                    )
+                    .opacity(selectedTab == .profile ? 1 : 0)
+                    .allowsHitTesting(selectedTab == .profile)
+                    .zIndex(selectedTab == .profile ? 1 : 0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -110,16 +124,20 @@ struct MainTabView: View {
             }
         }
         .sheet(item: $vm.activeWebAuth) { ctx in
-            WebAuthSheetView(context: ctx, palette: palette) {
-                vm.refreshCloudCookieRevision()
-                if let sourceUrl = ctx.sourceUrlForRetry {
-                    vm.checkSourceByUrl(sourceUrl)
+            WebAuthSheetView(
+                context: ctx,
+                palette: palette,
+                onCompleteAndRetry: {
+                    vm.handleWebAuthRetry(for: ctx.retryTarget, fallbackSourceUrl: ctx.sourceUrlForRetry)
+                },
+                onDismissed: {
+                    vm.refreshCloudCookieRevision()
                 }
-            }
+            )
         }
     }
 
-    // MARK: - 液态玻璃浮动胶囊底栏（呼应 Android v2.5 视觉并采用原生材质）
+    // MARK: - 液态玻璃浮动胶囊底栏
 
     private var floatingGlassTabBar: some View {
         HStack(spacing: 4) {

@@ -4,26 +4,30 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// 放映室（iOS 旗舰手势播放器 + 苹果 CMS JSON/XML / TVBox T4 / AppYsV2 / XBPQ / M3U 直播 / 本地视频）
+/// 放映室（v2.1.0 满血对齐 Android：五大网盘扫码/4K直链、云盘目录浏览、链接推送、多仓管理、TVBox/Mangayomi JS、多画质自动连播旗舰播放器）
 struct VideoCinemaView: View {
     @EnvironmentObject var vm: ArchiveViewModel
     let onOpenVideoSearch: () -> Void
 
-    @State private var activeTab: Int = 0 // 0=片库 1=直播 2=追番 3=本地（对齐 Android 4 标签）
+    @State private var activeTab: Int = 0 // 0=片库 1=直播 2=追番 3=本地
     @State private var showSitePicker = false
+    @State private var showSourceManager = false
     @State private var sitePickerQuery = ""
-    @State private var sitePickerKindFilter = 0 // 0=全部 1=点播 2=直播
+    @State private var sitePickerKindFilter = 0 // 0=全部 1=点播 2=直播 3=仓库
     @State private var showImportSheet = false
     @State private var importInput = ""
     @State private var isImporting = false
     @State private var showLocalVideoImporter = false
     @State private var selectedVideo: VideoItem? = nil
+    @State private var activeCloudProviderSheet: CloudDriveProvider? = nil
+    @State private var pushLinkInput = ""
 
     private var palette: ArchivePalette { vm.palette }
 
     private var filteredSitePickerSources: [VideoSource] {
         let q = sitePickerQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        return vm.videoSources.filter { src in
+        return vm.visibleVideoSources.filter { src in
+            guard src.enabled else { return false }
             if sitePickerKindFilter == 1 && src.kind.isLive { return false }
             if sitePickerKindFilter == 2 && !src.kind.isLive { return false }
             if q.isEmpty { return true }
@@ -51,13 +55,35 @@ struct VideoCinemaView: View {
             }
         }
         .sheet(isPresented: $showSitePicker) { sitePickerSheet }
+        .sheet(isPresented: $showSourceManager) {
+            VideoSourceManagerSheet(
+                onSelectSite: { src in
+                    if src.kind.isLive {
+                        vm.selectLiveSource(src)
+                        activeTab = 1
+                    } else {
+                        vm.selectVideoSource(src)
+                        activeTab = 0
+                    }
+                },
+                onOpenImportUrl: { showImportSheet = true }
+            )
+            .environmentObject(vm)
+        }
         .sheet(isPresented: $showImportSheet) { importVideoSheet }
+        .sheet(item: $activeCloudProviderSheet) { provider in
+            CloudDriveProviderSheet(provider: provider)
+                .environmentObject(vm)
+        }
         .fullScreenCover(item: $selectedVideo) { item in
             VideoDetailAndPlayerView(item: item, onQuickSearchTitle: { title in
                 selectedVideo = nil
                 vm.videoSearchQuery = title
                 vm.searchVideos(title)
                 onOpenVideoSearch()
+            }, onRequestCloudLogin: { provider in
+                selectedVideo = nil
+                activeCloudProviderSheet = provider
             })
             .environmentObject(vm)
         }
@@ -72,7 +98,7 @@ struct VideoCinemaView: View {
         }
     }
 
-    // MARK: - 顶栏（1:1 复刻 Android OK影视 / 放映室风格：左侧一键换站点胶囊 + 右侧 3 枚圆形功能键）
+    // MARK: - 顶栏（左侧铺满换站点胶囊 + 右侧 3 枚圆钮）
 
     private var headerBar: some View {
         HStack(spacing: 8) {
@@ -135,9 +161,7 @@ struct VideoCinemaView: View {
             .buttonStyle(.plain)
 
             Button {
-                sitePickerQuery = ""
-                sitePickerKindFilter = 0
-                showSitePicker = true
+                showSourceManager = true
             } label: {
                 Image(systemName: "globe")
                     .font(.system(size: 15, weight: .medium))
@@ -214,7 +238,7 @@ struct VideoCinemaView: View {
                                         HStack(spacing: 10) {
                                             ArchiveCoverView(
                                                 urlString: item.posterUrl,
-                                                referer: nil,
+                                                referer: item.posterReferer,
                                                 title: item.title,
                                                 code: item.catalogCode,
                                                 badge: "VD",
@@ -234,8 +258,18 @@ struct VideoCinemaView: View {
                                                     .font(.system(size: 11))
                                                     .foregroundColor(palette.inkMuted)
                                                     .lineLimit(1)
+                                                if item.progressFraction > 0.01 {
+                                                    GeometryReader { pg in
+                                                        ZStack(alignment: .leading) {
+                                                            Capsule().fill(palette.surfaceSubtle)
+                                                            Capsule().fill(palette.inkPrimary)
+                                                                .frame(width: max(6, pg.size.width * item.progressFraction))
+                                                        }
+                                                    }
+                                                    .frame(height: 3)
+                                                }
                                             }
-                                            .frame(width: 124, alignment: .leading)
+                                            .frame(width: 126, alignment: .leading)
                                         }
                                         .padding(8)
                                         .background(palette.surface)
@@ -254,7 +288,7 @@ struct VideoCinemaView: View {
                     ArchiveEmptyCard(
                         icon: "film",
                         title: "尚未配置影视片源",
-                        subtitle: "原生支持双龙、饭太硬多仓与单仓加密链接、金牌/文采秒播、AppGet/AppQi 蓝光、巴士动漫、苹果 CMS JSON/XML、T4、XBPQ 及 M3U 直播单。",
+                        subtitle: "全面支持双龙/饭太硬单多仓、玩偶/八零/蜡笔 4K 网盘、夸克/阿里/115 扫码登录、金牌秒播、蓝光 APP、TVBox/Mangayomi JS、苹果 CMS、XBPQ 与 M3U 直播。",
                         actionTitle: "一键导入影视配置",
                         palette: palette
                     ) {
@@ -264,8 +298,42 @@ struct VideoCinemaView: View {
                     .padding(.top, 12)
                 } else if vm.activeVideoSource?.kind == .cloudDriveConfig {
                     cloudDriveConfigCenterView
+                } else if vm.activeVideoSource?.kind == .pushLink {
+                    pushLinkCenterView
                 } else {
-                    if !vm.videoCategories.isEmpty {
+                    // 个人云盘目录返回面包屑
+                    if !vm.videoFolderStack.isEmpty {
+                        HStack(spacing: 8) {
+                            Button { vm.popVideoFolder() } label: {
+                                Label("返回上级", systemImage: "chevron.backward")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundColor(palette.inkPrimary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(palette.surface)
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.8))
+                            }
+                            .buttonStyle(.plain)
+
+                            Text(vm.videoFolderStack.map(\.title).joined(separator: " / "))
+                                .font(.system(size: 12))
+                                .foregroundColor(palette.inkMuted)
+                                .lineLimit(1)
+                                .truncationMode(.head)
+
+                            Spacer()
+
+                            if vm.videoFolderStack.count > 1 {
+                                Button("根目录") { vm.popToVideoRootFolder() }
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundColor(palette.inkSecondary)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+
+                    if !vm.videoCategories.isEmpty && vm.videoFolderStack.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 ArchiveChip(title: "推荐", selected: vm.activeVideoCategoryId.isEmpty, palette: palette) {
@@ -291,32 +359,25 @@ struct VideoCinemaView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 60)
                     } else if let err = vm.videoError, vm.videoFeed.isEmpty {
-                        VStack(spacing: 12) {
-                            ArchiveEmptyCard(
-                                icon: "exclamationmark.triangle",
-                                title: "当前站点暂时未能拉取片单",
-                                subtitle: err,
-                                actionTitle: "重试",
-                                palette: palette
-                            ) {
-                                vm.loadVideoFeed(reset: true)
+                        ArchiveEmptyCard(
+                            icon: "exclamationmark.triangle",
+                            title: "当前站点暂时未能拉取片单",
+                            subtitle: err,
+                            actionTitle: "重试",
+                            palette: palette,
+                            secondaryActionTitle: vm.activeVideoSource?.kind == .personalCloudDrive ? "配置网盘" : "切换站点",
+                            action: { vm.loadVideoFeed(reset: true) },
+                            secondaryAction: {
+                                if vm.activeVideoSource?.kind == .personalCloudDrive {
+                                    let p = CloudDriveProvider(rawValue: vm.activeVideoSource?.extSpec ?? "") ?? .quark
+                                    activeCloudProviderSheet = p
+                                } else {
+                                    sitePickerQuery = ""
+                                    sitePickerKindFilter = 1
+                                    showSitePicker = true
+                                }
                             }
-                            Button {
-                                sitePickerQuery = ""
-                                sitePickerKindFilter = 1
-                                showSitePicker = true
-                            } label: {
-                                Text("切换其他可用站点")
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundColor(palette.inkPrimary)
-                                    .padding(.horizontal, 18)
-                                    .padding(.vertical, 9)
-                                    .background(palette.surface)
-                                    .clipShape(Capsule())
-                                    .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.8))
-                            }
-                            .buttonStyle(.plain)
-                        }
+                        )
                         .padding(.horizontal, 16)
                     } else {
                         let cols = [
@@ -353,21 +414,77 @@ struct VideoCinemaView: View {
         .refreshable { vm.loadVideoFeed(reset: true) }
     }
 
-    // MARK: - 我的云盘｜网盘配置中心（1:1 复刻 Android 圆形图标配置网格）
+    // MARK: - 链接推送中心（支持夸克/UC/阿里/115 分享链与 .m3u8/.mp4 直链一键放映）
+
+    private var pushLinkCenterView: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("手机链接推送与网盘分享直播")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(palette.inkPrimary)
+                Text("粘贴任意夸克、UC、阿里云盘、115 分享链接（支持带提取码）或 `.m3u8` / `.mp4` 视频直链，即刻自动解析选集并进入旗舰播放器放映。")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(palette.inkMuted)
+                    .lineSpacing(3)
+            }
+
+            TextEditor(text: $pushLinkInput)
+                .font(.system(size: 13, design: .monospaced))
+                .frame(height: 110)
+                .padding(8)
+                .background(palette.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
+
+            HStack(spacing: 10) {
+                Button {
+                    if let s = UIPasteboard.general.string, !s.isEmpty {
+                        pushLinkInput = s
+                    }
+                } label: {
+                    Label("粘贴剪贴板", systemImage: "doc.on.clipboard")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundColor(palette.inkPrimary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(palette.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    if let pushed = vm.makePushedVideoItem(from: pushLinkInput) {
+                        selectedVideo = pushed
+                    } else {
+                        vm.showToast("未识别到有效的网盘分享链接或视频直链")
+                    }
+                } label: {
+                    Label("立即解析放映", systemImage: "play.fill")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(palette.primaryButtonFg)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(palette.primaryButtonBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+    }
+
+    // MARK: - 五大网盘配置中心（支持原生二维码扫码 + 桌面网页登录 + 手动 Cookie + 在线校验）
 
     private var cloudDriveConfigCenterView: some View {
         let _ = vm.cloudCookieRevision
-        let quarkOk = vm.hasCloudDriveCookie(domainKeyword: "quark.cn")
-        let ucOk = vm.hasCloudDriveCookie(domainKeyword: "uc.cn")
-        let aliOk = vm.hasCloudDriveCookie(domainKeyword: "alipan.com") || vm.hasCloudDriveCookie(domainKeyword: "aliyundrive.com")
-        let pan115Ok = vm.hasCloudDriveCookie(domainKeyword: "115.com")
-
         return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("网盘登录与凭证配置")
+                Text("五大网盘账号与 4K 弹幕凭证中心")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(palette.inkPrimary)
-                Text("点击下方圆形网盘入口将唤起内置浏览器登录，完成后自动同步 Cookie 供网盘资源使用；也可点击左上角直接切换「金牌/文采秒播」或「王子/茉莉蓝光 APP」免登录看正经影视。")
+                Text("点击任意网盘即可使用「官方原生扫码登录」「桌面版网页登录（自动防跳 App Store）」或「手动粘贴 Cookie/Token」。登录成功后，玩偶 4K、八零、蜡笔、木偶、至臻及我的云盘均可直出原画 / 4K 选集。")
                     .font(.system(size: 12.5))
                     .foregroundColor(palette.inkMuted)
                     .lineSpacing(3)
@@ -380,60 +497,31 @@ struct VideoCinemaView: View {
                 GridItem(.flexible(), spacing: 12)
             ]
             LazyVGrid(columns: cols, spacing: 14) {
-                cloudDriveActionTile(
-                    icon: "cloud.fill",
-                    title: "夸克网盘",
-                    subtitle: quarkOk ? "已登录" : "点击登录",
-                    accentColor: Color(hex: 0x2F6FE4),
-                    isConnected: quarkOk
-                ) {
-                    vm.openWebAuth(title: "夸克网盘登录", url: "https://pan.quark.cn/")
+                ForEach(CloudDriveProvider.allCases) { provider in
+                    let loggedIn = vm.isCloudLoggedIn(provider)
+                    let rec = vm.cloudCredential(for: provider)
+                    let sub = loggedIn
+                        ? (rec.vipStatus.isEmpty ? (rec.nickname.isEmpty ? "已登录" : rec.nickname) : rec.vipStatus)
+                        : (provider.supportsQrLogin ? "扫码/网页" : "点击配置")
+                    cloudDriveActionTile(
+                        icon: provider.systemIcon,
+                        title: provider.displayName,
+                        subtitle: sub,
+                        accentColor: Color(hex: provider.accentHex),
+                        isConnected: loggedIn
+                    ) {
+                        activeCloudProviderSheet = provider
+                    }
                 }
-                cloudDriveActionTile(
-                    icon: "externaldrive.connected.to.line.below.fill",
-                    title: "UC 网盘",
-                    subtitle: ucOk ? "已登录" : "点击登录",
-                    accentColor: Color(hex: 0xE57A1F),
-                    isConnected: ucOk
-                ) {
-                    vm.openWebAuth(title: "UC 网盘登录", url: "https://drive.uc.cn/")
-                }
-                cloudDriveActionTile(
-                    icon: "tray.full.fill",
-                    title: "阿里云盘",
-                    subtitle: aliOk ? "已登录" : "点击登录",
-                    accentColor: Color(hex: 0x5B5CE6),
-                    isConnected: aliOk
-                ) {
-                    vm.openWebAuth(title: "阿里云盘登录", url: "https://www.alipan.com/")
-                }
-                cloudDriveActionTile(
-                    icon: "server.rack",
-                    title: "115 网盘",
-                    subtitle: pan115Ok ? "已登录" : "点击登录",
-                    accentColor: Color(hex: 0x1E8F6B),
-                    isConnected: pan115Ok
-                ) {
-                    vm.openWebAuth(title: "115 网盘登录", url: "https://115.com/")
-                }
-                cloudDriveActionTile(
-                    icon: "arrow.triangle.2.circlepath",
-                    title: "刷新状态",
-                    subtitle: "检测凭证",
-                    accentColor: palette.inkSecondary,
-                    isConnected: false
-                ) {
-                    vm.refreshCloudCookieRevision()
-                    vm.showToast("已刷新本地网盘 Cookie 登录状态")
-                }
+
                 cloudDriveActionTile(
                     icon: "trash.circle.fill",
-                    title: "清除凭证",
+                    title: "清除全部",
                     subtitle: "重置网盘",
                     accentColor: palette.statusError,
                     isConnected: false
                 ) {
-                    vm.clearCloudDriveCookies()
+                    vm.clearCloudCredentials(provider: nil)
                 }
             }
             .padding(.horizontal, 16)
@@ -455,7 +543,7 @@ struct VideoCinemaView: View {
                     Image(systemName: icon)
                         .font(.system(size: 24, weight: .medium))
                         .foregroundColor(.white)
-                        .frame(width: 58, height: 58)
+                        .frame(width: 56, height: 56)
                         .background(accentColor)
                         .clipShape(Circle())
                     if isConnected {
@@ -484,21 +572,43 @@ struct VideoCinemaView: View {
         .buttonStyle(.plain)
     }
 
-    /// 高密度 2:3 电影海报卡片（1:1 复刻 Android：左上年份角标 + 底部更新状态角标 + 单行清爽片名）
+    /// 高密度 2:3 电影海报卡片（支持个人云盘文件夹直接下钻）
     private func videoGridCard(_ item: VideoItem) -> some View {
-        Button { selectedVideo = item } label: {
+        Button {
+            if item.isFolder {
+                vm.enterVideoFolder(item)
+            } else {
+                selectedVideo = item
+            }
+        } label: {
             VStack(alignment: .leading, spacing: 5) {
                 ZStack {
-                    ArchiveCoverView(
-                        urlString: item.posterUrl,
-                        referer: nil,
-                        title: item.title,
-                        code: item.catalogCode,
-                        badge: "VD",
-                        palette: palette,
-                        aspectRatio: 2.0 / 3.0,
-                        cornerRadius: 9
-                    )
+                    if item.isFolder && (item.posterUrl ?? "").isEmpty {
+                        VStack(spacing: 8) {
+                            Image(systemName: "folder.fill")
+                                .font(.system(size: 30))
+                                .foregroundColor(palette.inkSecondary)
+                            Text("目录")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundColor(palette.inkMuted)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                        .background(palette.surfaceSubtle)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
+                    } else {
+                        ArchiveCoverView(
+                            urlString: item.posterUrl,
+                            referer: item.posterReferer,
+                            title: item.title,
+                            code: item.catalogCode,
+                            badge: item.isFolder ? "DIR" : "VD",
+                            palette: palette,
+                            aspectRatio: 2.0 / 3.0,
+                            cornerRadius: 9
+                        )
+                    }
 
                     VStack {
                         HStack {
@@ -540,7 +650,7 @@ struct VideoCinemaView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - 独立直播标签页（对齐 Android 直播源与 group-title 分组切换）
+    // MARK: - 独立直播标签页
 
     private var liveTabView: some View {
         ScrollView {
@@ -555,7 +665,6 @@ struct VideoCinemaView: View {
                     ) { showImportSheet = true }
                     .padding(16)
                 } else {
-                    // 直播源快速切换横排
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(vm.liveVideoSources) { src in
@@ -571,7 +680,6 @@ struct VideoCinemaView: View {
                         .padding(.horizontal, 16)
                     }
 
-                    // M3U group-title 分组胶囊条（如 热门电影 / 星爷 / 央视 / 卫视）
                     if !vm.liveCategories.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 7) {
@@ -669,8 +777,8 @@ struct VideoCinemaView: View {
                 )
                 .padding(16)
             } else {
-                let cols = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
-                LazyVGrid(columns: cols, spacing: 16) {
+                let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+                LazyVGrid(columns: cols, spacing: 14) {
                     ForEach(vm.videoWatchlist) { item in videoGridCard(item) }
                 }
                 .padding(16)
@@ -699,7 +807,7 @@ struct VideoCinemaView: View {
                 ArchiveEmptyCard(
                     icon: "folder.badge.plus",
                     title: "尚无本地放映文件",
-                    subtitle: "支持导入本地 MP4 / MOV 视频，由 iOS 原生硬件解码配合手势播放器流畅放映。",
+                    subtitle: "支持导入本地 MP4 / MOV 视频，相对路径存储重签升级永不失效。",
                     actionTitle: nil,
                     palette: palette
                 )
@@ -738,88 +846,133 @@ struct VideoCinemaView: View {
         }
     }
 
+    // MARK: - 站点与仓库管理弹窗
+
     private var sitePickerSheet: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                HStack(spacing: 7) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 13.5))
-                        .foregroundColor(palette.inkMuted)
-                    TextField("搜索影视 / 直播站点名称或类型", text: $sitePickerQuery)
-                        .font(.system(size: 14))
-                        .textInputAutocapitalization(.never)
-                        .disableAutocorrection(true)
-                    if !sitePickerQuery.isEmpty {
-                        Button { sitePickerQuery = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundColor(palette.inkMuted)
+                if sitePickerKindFilter != 3 {
+                    HStack(spacing: 7) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 13.5))
+                            .foregroundColor(palette.inkMuted)
+                        TextField("搜索影视 / 网盘 / 直播站点名称或类型", text: $sitePickerQuery)
+                            .font(.system(size: 14))
+                            .textInputAutocapitalization(.never)
+                            .disableAutocorrection(true)
+                        if !sitePickerQuery.isEmpty {
+                            Button { sitePickerQuery = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundColor(palette.inkMuted)
+                            }
                         }
                     }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(palette.surfaceSubtle)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 8)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(palette.surfaceSubtle)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 8)
 
                 Picker("", selection: $sitePickerKindFilter) {
-                    Text("全部 (\(vm.videoSources.count))").tag(0)
+                    Text("全部 (\(vm.vodVideoSources.count + vm.liveVideoSources.count))").tag(0)
                     Text("点播 (\(vm.vodVideoSources.count))").tag(1)
                     Text("直播 (\(vm.liveVideoSources.count))").tag(2)
+                    Text("仓库 (\(vm.videoRepos.count))").tag(3)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 16)
-                .padding(.bottom, 6)
+                .padding(.vertical, 6)
 
-                List {
-                    ForEach(filteredSitePickerSources) { src in
-                        Button {
-                            if src.kind.isLive {
-                                vm.selectLiveSource(src)
-                                activeTab = 1
-                            } else {
-                                vm.selectVideoSource(src)
-                                activeTab = 0
-                            }
-                            showSitePicker = false
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Text(src.name)
-                                            .font(.system(size: 15, weight: .medium))
+                if sitePickerKindFilter == 3 {
+                    List {
+                        if vm.videoRepos.isEmpty {
+                            Text("暂无已保存的影视仓库链接，点左上角「导入」即可添加。")
+                                .font(.system(size: 13.5))
+                                .foregroundColor(palette.inkMuted)
+                                .padding(.vertical, 24)
+                        } else {
+                            ForEach(vm.videoRepos) { repo in
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(repo.name)
+                                            .font(.system(size: 15, weight: .semibold))
                                             .foregroundColor(palette.inkPrimary)
-                                        Text(src.kind.badgeLabel)
-                                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                        Text("已解析 \(repo.importedCount) / \(repo.totalCount) 个站点")
+                                            .font(.system(size: 12))
                                             .foregroundColor(palette.inkSecondary)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1.5)
-                                            .background(palette.surfaceSubtle)
-                                            .clipShape(Capsule())
+                                        Text(repo.url)
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundColor(palette.inkMuted)
+                                            .lineLimit(1)
                                     }
-                                    Text(src.notes)
-                                        .font(.system(size: 11.5))
-                                        .foregroundColor(palette.inkMuted)
+                                    Spacer()
+                                    Button("同步") {
+                                        Task { await vm.importVideoConfig(urlOrText: repo.url) }
+                                    }
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .buttonStyle(.bordered)
                                 }
-                                Spacer()
-                                if src.id == vm.activeVideoSourceId || src.id == vm.activeLiveSourceId {
-                                    Image(systemName: "checkmark")
-                                        .foregroundColor(palette.statusOk)
+                                .swipeActions(edge: .trailing) {
+                                    Button(role: .destructive) { vm.deleteVideoRepo(repo) } label: {
+                                        Label("移除仓库", systemImage: "trash")
+                                    }
                                 }
-                            }
-                        }
-                        .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) { vm.deleteVideoSource(src.id) } label: {
-                                Label("删除", systemImage: "trash")
                             }
                         }
                     }
+                    .listStyle(.plain)
+                } else {
+                    List {
+                        ForEach(filteredSitePickerSources) { src in
+                            Button {
+                                if src.kind.isLive {
+                                    vm.selectLiveSource(src)
+                                    activeTab = 1
+                                } else {
+                                    vm.selectVideoSource(src)
+                                    activeTab = 0
+                                }
+                                showSitePicker = false
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(src.name)
+                                                .font(.system(size: 15, weight: .medium))
+                                                .foregroundColor(palette.inkPrimary)
+                                            Text(src.kind.badgeLabel)
+                                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                                .foregroundColor(palette.inkSecondary)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1.5)
+                                                .background(palette.surfaceSubtle)
+                                                .clipShape(Capsule())
+                                        }
+                                        Text(src.notes)
+                                            .font(.system(size: 11.5))
+                                            .foregroundColor(palette.inkMuted)
+                                    }
+                                    Spacer()
+                                    if src.id == vm.activeVideoSourceId || src.id == vm.activeLiveSourceId {
+                                        Image(systemName: "checkmark")
+                                            .foregroundColor(palette.statusOk)
+                                    }
+                                }
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) { vm.deleteVideoSource(src.id) } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
                 }
-                .listStyle(.plain)
             }
-            .navigationTitle("影视与直播源 (\(vm.videoSources.count))")
+            .navigationTitle("影视与直播源 (\(vm.visibleVideoSources.count))")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) {
@@ -863,7 +1016,7 @@ struct VideoCinemaView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                Text("原生支持双龙、饭太硬多仓与单仓加密链接、金牌/文采秒播、AppGet/AppQi 蓝光、巴士动漫、苹果 CMS JSON/XML、T4、XBPQ 规则站及 M3U 直播单。")
+                Text("原生支持双龙、饭太硬单多仓加密链接、玩偶/八零/蜡笔 4K 网盘、金牌秒播、蓝光 APP、Mangayomi `anime_index.json`、TVBox JS、苹果 CMS、XBPQ 及 M3U 直播单。")
                     .font(.system(size: 12))
                     .foregroundColor(palette.inkMuted)
 
@@ -920,27 +1073,327 @@ struct VideoCinemaView: View {
     }
 }
 
-// MARK: - 旗舰播放器核心控制器（支持防盗链 Header、断点续播、倍速、全屏手势、AirPlay）
+// MARK: - 单个网盘完整配置弹窗（官方二维码扫码 + 桌面版网页登录 + 手动 Cookie + 在线校验）
 
-enum VideoAspectPreset: String, CaseIterable {
-    case fit = "自适应"
-    case fill = "铺满"
-    case stretch = "拉伸"
+struct CloudDriveProviderSheet: View {
+    @EnvironmentObject var vm: ArchiveViewModel
+    let provider: CloudDriveProvider
+    @Environment(\.dismiss) private var dismiss
 
+    @State private var qrSession: CloudDriveService.QrLoginSession? = nil
+    @State private var qrImage: UIImage? = nil
+    @State private var qrStatusText: String = ""
+    @State private var isLoadingQr = false
+    @State private var qrPollTask: Task<Void, Never>? = nil
+
+    @State private var manualInput = ""
+    @State private var isVerifying = false
+    @State private var verifyResultText = ""
+
+    private var palette: ArchivePalette { vm.palette }
+
+    var body: some View {
+        let loggedIn = vm.isCloudLoggedIn(provider)
+        let rec = vm.cloudCredential(for: provider)
+
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    // 状态卡片
+                    HStack(spacing: 12) {
+                        Image(systemName: provider.systemIcon)
+                            .font(.system(size: 22))
+                            .foregroundColor(.white)
+                            .frame(width: 48, height: 48)
+                            .background(Color(hex: provider.accentHex))
+                            .clipShape(Circle())
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(provider.displayName)
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundColor(palette.inkPrimary)
+                                Text(loggedIn ? "已登录" : "未登录")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(loggedIn ? palette.statusOk : palette.inkMuted)
+                                    .clipShape(Capsule())
+                            }
+                            if !rec.vipStatus.isEmpty || !rec.nickname.isEmpty {
+                                Text("\(rec.vipStatus) \(rec.nickname)".trimmingCharacters(in: .whitespaces))
+                                    .font(.system(size: 12))
+                                    .foregroundColor(palette.inkSecondary)
+                            }
+                            if !verifyResultText.isEmpty {
+                                Text(verifyResultText)
+                                    .font(.system(size: 12))
+                                    .foregroundColor(palette.inkSecondary)
+                            }
+                        }
+                        Spacer()
+                    }
+                    .padding(14)
+                    .background(palette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
+
+                    // 方式一：官方原生二维码扫码登录（夸克 / 阿里 / 115）
+                    if provider.supportsQrLogin {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("方式一：官方原生扫码登录（推荐）")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(palette.inkPrimary)
+
+                            if let img = qrImage {
+                                VStack(spacing: 10) {
+                                    Image(uiImage: img)
+                                        .interpolation(.none)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(width: 196, height: 196)
+                                        .padding(10)
+                                        .background(Color.white)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    Text(qrStatusText.isEmpty ? "请截图或用另一台设备的\(provider.displayName) App 扫码确认" : qrStatusText)
+                                        .font(.system(size: 12.5))
+                                        .foregroundColor(palette.inkSecondary)
+                                        .multilineTextAlignment(.center)
+                                    HStack(spacing: 10) {
+                                        if let jump = qrSession?.appJumpUrl, let u = URL(string: jump) {
+                                            Button("本机跳转授权") {
+                                                UIApplication.shared.open(u)
+                                            }
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .buttonStyle(.borderedProminent)
+                                        }
+                                        Button("刷新二维码") { startQrFlow() }
+                                            .font(.system(size: 12.5))
+                                            .buttonStyle(.bordered)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity)
+                            } else {
+                                Button {
+                                    startQrFlow()
+                                } label: {
+                                    HStack {
+                                        if isLoadingQr { ProgressView().tint(palette.primaryButtonFg) }
+                                        Label(isLoadingQr ? "正在生成二维码..." : "生成\(provider.shortName)登录二维码", systemImage: "qrcode")
+                                            .font(.system(size: 14, weight: .semibold))
+                                    }
+                                    .foregroundColor(palette.primaryButtonFg)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(palette.primaryButtonBg)
+                                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                }
+                                .disabled(isLoadingQr)
+                                if !qrStatusText.isEmpty {
+                                    Text(qrStatusText).font(.system(size: 12)).foregroundColor(palette.statusError)
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .background(palette.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
+                    }
+
+                    // 方式二：桌面版内置网页登录（已拦截下载唤端并支持阿里 localStorage 自动抓 token）
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(provider.supportsQrLogin ? "方式二：桌面版内置浏览器登录" : "方式一：桌面版内置浏览器登录")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(palette.inkPrimary)
+                        Text("已强制桌面版 UA 并拦截网盘跳 App Store 下载页，登录完成后点击右上角「完成并重试」即可自动同步 Cookie 与 Token。")
+                            .font(.system(size: 12))
+                            .foregroundColor(palette.inkMuted)
+                        Button {
+                            dismiss()
+                            vm.openWebAuth(
+                                title: "\(provider.displayName)（桌面版）",
+                                url: provider.webLoginUrl,
+                                hint: "登录成功看到网盘文件列表后，点右上角「完成并重试」即可自动保存并校验凭证。",
+                                desktopMode: true,
+                                retryTarget: .cloudConfig(provider)
+                            )
+                        } label: {
+                            Label("打开\(provider.displayName)桌面网页登录", systemImage: "desktopcomputer")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(palette.inkPrimary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(palette.surfaceSubtle)
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(14)
+                    .background(palette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
+
+                    // 方式三：手动粘贴 Cookie / refresh_token
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("手动粘贴 Cookie / Token")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(palette.inkPrimary)
+                            Spacer()
+                            Button("粘贴剪贴板") {
+                                if let s = UIPasteboard.general.string { manualInput = s }
+                            }
+                            .font(.system(size: 12))
+                        }
+                        TextField(provider.credentialPlaceholder, text: $manualInput, axis: .vertical)
+                            .font(.system(size: 12, design: .monospaced))
+                            .lineLimit(2...5)
+                            .padding(10)
+                            .background(palette.surfaceSubtle)
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                        Button {
+                            let res = vm.saveManualCloudCredential(provider: provider, rawInput: manualInput)
+                            verifyResultText = res.1
+                            if res.0 { manualInput = "" }
+                        } label: {
+                            Text("保存手动凭证")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundColor(palette.primaryButtonFg)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(palette.primaryButtonBg)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(14)
+                    .background(palette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
+
+                    // 操作按钮行：在线检验 + 清除
+                    HStack(spacing: 10) {
+                        Button {
+                            isVerifying = true
+                            Task {
+                                let res = await vm.verifyCloudAccount(provider)
+                                await MainActor.run {
+                                    isVerifying = false
+                                    verifyResultText = res.1
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                if isVerifying { ProgressView().scaleEffect(0.8) }
+                                Text(isVerifying ? "检测中..." : "在线校验账号状态")
+                            }
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(palette.inkPrimary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(palette.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
+                        }
+                        .disabled(isVerifying)
+
+                        Button(role: .destructive) {
+                            vm.clearCloudCredentials(provider: provider)
+                            verifyResultText = "已清除当前网盘凭证"
+                        } label: {
+                            Text("清除凭证")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundColor(palette.statusError)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(palette.surface)
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .background(palette.background.ignoresSafeArea())
+            .navigationTitle("\(provider.displayName)配置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .onDisappear { qrPollTask?.cancel() }
+        }
+    }
+
+    private func startQrFlow() {
+        qrPollTask?.cancel()
+        isLoadingQr = true
+        qrStatusText = ""
+        Task {
+            do {
+                let sess = try await CloudDriveService.shared.startQrLogin(provider: provider)
+                let img = CloudDriveService.generateQRCodeImage(from: sess.qrUrl, dimension: 240)
+                await MainActor.run {
+                    self.isLoadingQr = false
+                    self.qrSession = sess
+                    self.qrImage = img
+                    self.qrStatusText = "二维码已就绪，等待扫码确认..."
+                }
+                qrPollTask = Task {
+                    for _ in 0..<90 {
+                        if Task.isCancelled { return }
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        if Task.isCancelled { return }
+                        let status = await CloudDriveService.shared.pollQrLogin(sess)
+                        await MainActor.run {
+                            switch status {
+                            case .waiting:
+                                break
+                            case .scanned:
+                                self.qrStatusText = "已扫码，请在网盘 App 内点击确认登录..."
+                            case .confirmed(let rec):
+                                self.qrStatusText = "登录成功！\(rec.vipStatus) \(rec.nickname)"
+                                self.verifyResultText = "扫码登录成功"
+                                vm.cloudCookieRevision += 1
+                                vm.showToast("\(provider.displayName)登录成功")
+                                qrPollTask?.cancel()
+                            case .expired:
+                                self.qrStatusText = "二维码已过期，请点击刷新"
+                                qrPollTask?.cancel()
+                            case .failed(let msg):
+                                self.qrStatusText = msg
+                                qrPollTask?.cancel()
+                            }
+                        }
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.isLoadingQr = false
+                    self.qrStatusText = error.localizedDescription
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 旗舰播放器核心控制器（多画质 + 5档比例 + 防盗链 Header + 自动跳过片头片尾 + 播完自动连播）
+
+extension VideoAspectMode {
     var gravity: AVLayerVideoGravity {
         switch self {
-        case .fit: return .resizeAspect
+        case .fit, .zoom16x9, .ratio4x3: return .resizeAspect
         case .fill: return .resizeAspectFill
         case .stretch: return .resize
         }
     }
 
-    var next: VideoAspectPreset {
-        switch self {
-        case .fit: return .fill
-        case .fill: return .stretch
-        case .stretch: return .fit
-        }
+    var next: VideoAspectMode {
+        let all = VideoAspectMode.allCases
+        guard let idx = all.firstIndex(of: self) else { return .fit }
+        return all[(idx + 1) % all.count]
     }
 }
 
@@ -952,13 +1405,17 @@ final class FlagshipPlayerController: ObservableObject {
     @Published var currentTime: Double = 0
     @Published var duration: Double = 0
     @Published var playbackSpeed: Float = 1.0
-    @Published var aspectPreset: VideoAspectPreset = .fit
+    @Published var aspectMode: VideoAspectMode = .fit
     @Published var errorMessage: String? = nil
 
     private var timeObserver: Any?
     private var statusObservation: NSKeyValueObservation?
     private var bufferObservation: NSKeyValueObservation?
-    private var onProgressTick: ((Double) -> Void)?
+    private var endObserver: NSObjectProtocol?
+    private var onProgressTick: ((Double, Double) -> Void)?
+    private var onFinishedEpisode: (() -> Void)?
+    private var skipOutroSec: Int = 0
+    private var didTriggerOutroSkip = false
     private var lastSavedTick: Double = 0
 
     init() {
@@ -971,14 +1428,27 @@ final class FlagshipPlayerController: ObservableObject {
         try? session.setActive(true)
     }
 
-    func load(stream: PlayableStream, resumeAt seconds: Double = 0, onProgress: @escaping (Double) -> Void) {
+    func load(
+        stream: PlayableStream,
+        resumeAt seconds: Double = 0,
+        defaultSpeed: Float = 1.0,
+        skipIntroSec: Int = 0,
+        skipOutroSec: Int = 0,
+        onProgress: @escaping (Double, Double) -> Void,
+        onFinished: @escaping () -> Void
+    ) {
         cleanupObservers()
         errorMessage = nil
         isBuffering = true
-        currentTime = seconds
+        playbackSpeed = defaultSpeed
+        self.skipOutroSec = skipOutroSec
+        self.didTriggerOutroSkip = false
+        let effectiveStart = seconds > 5 ? seconds : Double(skipIntroSec)
+        currentTime = effectiveStart
         duration = 0
-        lastSavedTick = seconds
+        lastSavedTick = effectiveStart
         self.onProgressTick = onProgress
+        self.onFinishedEpisode = onFinished
 
         var assetOptions: [String: Any] = [:]
         if !stream.headers.isEmpty {
@@ -988,6 +1458,16 @@ final class FlagshipPlayerController: ObservableObject {
         let item = AVPlayerItem(asset: asset)
         player.replaceCurrentItem(with: item)
 
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.onFinishedEpisode?()
+            }
+        }
+
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
             Task { @MainActor in
                 guard let self else { return }
@@ -996,8 +1476,8 @@ final class FlagshipPlayerController: ObservableObject {
                     self.isBuffering = false
                     let dur = observed.duration.seconds
                     if dur.isFinite && dur > 0 { self.duration = dur }
-                    if seconds > 5 && (self.duration == 0 || seconds < self.duration - 10) {
-                        self.player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
+                    if effectiveStart > 2 && (self.duration == 0 || effectiveStart < self.duration - 10) {
+                        self.player.seek(to: CMTime(seconds: effectiveStart, preferredTimescale: 600))
                     }
                     self.player.play()
                     self.player.rate = self.playbackSpeed
@@ -1005,7 +1485,7 @@ final class FlagshipPlayerController: ObservableObject {
                 case .failed:
                     self.isBuffering = false
                     self.isPlaying = false
-                    self.errorMessage = observed.error?.localizedDescription ?? "视频流加载失败，可尝试切换线路或网页嗅探"
+                    self.errorMessage = observed.error?.localizedDescription ?? "视频流加载失败，可尝试切换线路或清晰度"
                 default:
                     break
                 }
@@ -1023,15 +1503,21 @@ final class FlagshipPlayerController: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 let sec = cm.seconds
+                if let dur = self.player.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
+                    self.duration = dur
+                }
                 if sec.isFinite && sec >= 0 {
                     self.currentTime = sec
                     if abs(sec - self.lastSavedTick) >= 5.0 {
                         self.lastSavedTick = sec
-                        self.onProgressTick?(sec)
+                        self.onProgressTick?(sec, self.duration)
                     }
-                }
-                if let dur = self.player.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
-                    self.duration = dur
+                    if self.skipOutroSec > 0 && !self.didTriggerOutroSkip && self.duration > Double(self.skipOutroSec + 30) {
+                        if sec >= self.duration - Double(self.skipOutroSec) {
+                            self.didTriggerOutroSkip = true
+                            self.onFinishedEpisode?()
+                        }
+                    }
                 }
                 self.isPlaying = self.player.timeControlStatus == .playing
             }
@@ -1066,7 +1552,7 @@ final class FlagshipPlayerController: ObservableObject {
     }
 
     func stop() {
-        onProgressTick?(currentTime)
+        onProgressTick?(currentTime, duration)
         player.pause()
         isPlaying = false
         cleanupObservers()
@@ -1076,6 +1562,10 @@ final class FlagshipPlayerController: ObservableObject {
         if let obs = timeObserver {
             player.removeTimeObserver(obs)
             timeObserver = nil
+        }
+        if let endObs = endObserver {
+            NotificationCenter.default.removeObserver(endObs)
+            endObserver = nil
         }
         statusObservation?.invalidate()
         statusObservation = nil
@@ -1120,17 +1610,20 @@ private struct AirPlayButtonView: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
-// MARK: - 影视详情、手势播放器与全屏沉浸播放
+// MARK: - 影视详情、多画质手势播放器与全屏沉浸播放
 
 struct VideoDetailAndPlayerView: View {
     @EnvironmentObject var vm: ArchiveViewModel
     let item: VideoItem
     var onQuickSearchTitle: ((String) -> Void)? = nil
+    var onRequestCloudLogin: ((CloudDriveProvider) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @StateObject private var ctrl = FlagshipPlayerController()
     @State private var detailItem: VideoItem
     @State private var episodes: [VideoEpisode] = []
+    @State private var availableStreams: [PlayableStream] = []
+    @State private var activeStreamIndex: Int = 0
     @State private var activeEpisodeIdx: Int = 0
     @State private var activeGroup: String = ""
     @State private var isLoadingDetail = true
@@ -1145,12 +1638,17 @@ struct VideoDetailAndPlayerView: View {
     @State private var dragStartTime: Double = 0
     @State private var dragStartBrightness: CGFloat = 0.5
     @State private var dragStartVolume: Float = 0.8
-    @State private var dragMode: Int = 0 // 0=none, 1=seek, 2=brightness, 3=volume
+    @State private var dragMode: Int = 0
     @State private var showFullscreenEpisodeDrawer = false
 
-    init(item: VideoItem, onQuickSearchTitle: ((String) -> Void)? = nil) {
+    init(
+        item: VideoItem,
+        onQuickSearchTitle: ((String) -> Void)? = nil,
+        onRequestCloudLogin: ((CloudDriveProvider) -> Void)? = nil
+    ) {
         self.item = item
         self.onQuickSearchTitle = onQuickSearchTitle
+        self.onRequestCloudLogin = onRequestCloudLogin
         self._detailItem = State(initialValue: item)
     }
 
@@ -1171,6 +1669,11 @@ struct VideoDetailAndPlayerView: View {
         episodes.first(where: { $0.index == activeEpisodeIdx })
     }
 
+    private var activeQualityLabel: String {
+        guard activeStreamIndex < availableStreams.count else { return "清晰度" }
+        return availableStreams[activeStreamIndex].quality
+    }
+
     var body: some View {
         ZStack {
             if isFullscreen {
@@ -1189,7 +1692,6 @@ struct VideoDetailAndPlayerView: View {
 
     private var portraitDetailAndPlayer: some View {
         VStack(spacing: 0) {
-            // 16:9 旗舰手势播放窗口
             flagshipPlayerStage(fullscreen: false)
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 .background(Color.black)
@@ -1213,6 +1715,28 @@ struct VideoDetailAndPlayerView: View {
                                     .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.8))
                             }
 
+                            if availableStreams.count > 1 {
+                                Menu {
+                                    ForEach(Array(availableStreams.enumerated()), id: \.offset) { idx, st in
+                                        Button(st.quality) {
+                                            activeStreamIndex = idx
+                                            if let ep = activeEpisode {
+                                                playStream(st, episode: ep, resumeSec: ctrl.currentTime)
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    Label(activeQualityLabel, systemImage: "sparkles.tv")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundColor(palette.inkPrimary)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6.5)
+                                        .background(palette.surface)
+                                        .clipShape(Capsule())
+                                        .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.8))
+                                }
+                            }
+
                             Menu {
                                 ForEach([Float(0.75), 1.0, 1.25, 1.5, 2.0, 3.0], id: \.self) { spd in
                                     Button("\(String(format: "%.2gx", spd))") { ctrl.setSpeed(spd) }
@@ -1229,9 +1753,9 @@ struct VideoDetailAndPlayerView: View {
                             }
 
                             Button {
-                                ctrl.aspectPreset = ctrl.aspectPreset.next
+                                ctrl.aspectMode = ctrl.aspectMode.next
                             } label: {
-                                Label("画面:\(ctrl.aspectPreset.rawValue)", systemImage: "aspectratio")
+                                Label("画面:\(ctrl.aspectMode.label)", systemImage: "aspectratio")
                                     .font(.system(size: 12.5, weight: .medium))
                                     .foregroundColor(palette.inkPrimary)
                                     .padding(.horizontal, 12)
@@ -1300,18 +1824,27 @@ struct VideoDetailAndPlayerView: View {
                         }
                         .padding(.horizontal, 16)
                     } else if let err = detailError, currentGroupEpisodes.isEmpty {
+                        let isDouban = vm.videoSources.first(where: { $0.id == detailItem.sourceId })?.kind == .doubanHot
+                        let needsQuark = err.contains("夸克") || detailItem.link.contains("quark.cn")
+                        let needsAli = err.contains("阿里") || detailItem.link.contains("alipan")
                         ArchiveEmptyCard(
-                            icon: onQuickSearchTitle != nil ? "magnifyingglass.circle" : "exclamationmark.triangle",
-                            title: vm.videoSources.first(where: { $0.id == detailItem.sourceId })?.kind == .doubanHot ? "豆瓣热播推荐片单" : "剧集解析未成功",
-                            subtitle: vm.videoSources.first(where: { $0.id == detailItem.sourceId })?.kind == .doubanHot
-                                ? "点击下方按钮直接在所有已装影视与 B站站点中搜索《\(detailItem.title)》立即放映。"
+                            icon: isDouban ? "magnifyingglass.circle" : "exclamationmark.triangle",
+                            title: isDouban ? "豆瓣热播推荐片单" : "剧集解析未成功",
+                            subtitle: isDouban
+                                ? "点击下方按钮直接在所有已装影视与网盘站点中搜索《\(detailItem.title)》立即放映。"
                                 : err,
-                            actionTitle: onQuickSearchTitle != nil ? "全网搜片播放" : "重试",
+                            actionTitle: isDouban ? "全网搜片播放" : ((needsQuark || needsAli) ? "登录网盘" : "重试"),
                             palette: palette
                         ) {
-                            if let quick = onQuickSearchTitle {
+                            if isDouban, let quick = onQuickSearchTitle {
                                 ctrl.stop()
                                 quick(detailItem.title)
+                            } else if needsQuark, let goLogin = onRequestCloudLogin {
+                                ctrl.stop()
+                                goLogin(.quark)
+                            } else if needsAli, let goLogin = onRequestCloudLogin {
+                                ctrl.stop()
+                                goLogin(.aliyun)
                             } else {
                                 loadEpisodesAndAutoPlay()
                             }
@@ -1408,14 +1941,13 @@ struct VideoDetailAndPlayerView: View {
         }
     }
 
-    // MARK: - 通用旗舰手势播放舞台（竖屏/全屏共用）
+    // MARK: - 通用旗舰手势播放舞台
 
     private func flagshipPlayerStage(fullscreen: Bool) -> some View {
         GeometryReader { geo in
             ZStack {
-                PlayerSurfaceView(player: ctrl.player, gravity: ctrl.aspectPreset.gravity)
+                PlayerSurfaceView(player: ctrl.player, gravity: ctrl.aspectMode.gravity)
 
-                // 手势感应层（单击显隐、双击播停、长按2x倍速、左亮度/右音量/横滑快进）
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) {
@@ -1473,7 +2005,6 @@ struct VideoDetailAndPlayerView: View {
                             }
                     )
 
-                // 长按倍速顶部胶囊
                 if isLongPressBoosting {
                     VStack {
                         Label(String(format: "%.1fx 快进播放中", max(2.0, ctrl.playbackSpeed * 2.0)), systemImage: "forward.fill")
@@ -1488,7 +2019,6 @@ struct VideoDetailAndPlayerView: View {
                     }
                 }
 
-                // 中央手势提示 / 缓冲 / 报错浮层
                 if let hint = gestureHint {
                     Text(hint)
                         .font(.system(size: 15, weight: .semibold, design: .monospaced))
@@ -1529,10 +2059,8 @@ struct VideoDetailAndPlayerView: View {
                     ProgressView().tint(.white).scaleEffect(1.1)
                 }
 
-                // 控制面板浮层
                 if showControls {
                     VStack {
-                        // 顶栏
                         HStack(spacing: 12) {
                             Button {
                                 if fullscreen {
@@ -1565,10 +2093,10 @@ struct VideoDetailAndPlayerView: View {
                             if !isLocked {
                                 AirPlayButtonView().frame(width: 28, height: 28)
                                 Button {
-                                    ctrl.aspectPreset = ctrl.aspectPreset.next
-                                    flashHint("画面：\(ctrl.aspectPreset.rawValue)")
+                                    ctrl.aspectMode = ctrl.aspectMode.next
+                                    flashHint("画面：\(ctrl.aspectMode.label)")
                                 } label: {
-                                    Text(ctrl.aspectPreset.rawValue)
+                                    Text(ctrl.aspectMode.label)
                                         .font(.system(size: 11.5, weight: .medium))
                                         .foregroundColor(.white)
                                         .padding(.horizontal, 8)
@@ -1587,7 +2115,6 @@ struct VideoDetailAndPlayerView: View {
 
                         Spacer()
 
-                        // 锁屏按钮（全屏下在左侧）
                         if fullscreen {
                             HStack {
                                 Button {
@@ -1608,7 +2135,6 @@ struct VideoDetailAndPlayerView: View {
 
                         Spacer()
 
-                        // 底栏控制条
                         if !isLocked {
                             VStack(spacing: 6) {
                                 HStack(spacing: 8) {
@@ -1644,6 +2170,23 @@ struct VideoDetailAndPlayerView: View {
                                     }
 
                                     Spacer()
+
+                                    if availableStreams.count > 1 {
+                                        Menu {
+                                            ForEach(Array(availableStreams.enumerated()), id: \.offset) { idx, st in
+                                                Button(st.quality) {
+                                                    activeStreamIndex = idx
+                                                    if let ep = activeEpisode {
+                                                        playStream(st, episode: ep, resumeSec: ctrl.currentTime)
+                                                    }
+                                                }
+                                            }
+                                        } label: {
+                                            Text(activeQualityLabel)
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                                .foregroundColor(.white)
+                                        }
+                                    }
 
                                     Menu {
                                         ForEach([Float(0.75), 1.0, 1.25, 1.5, 2.0, 3.0], id: \.self) { spd in
@@ -1687,7 +2230,7 @@ struct VideoDetailAndPlayerView: View {
         }
     }
 
-    // MARK: - 剧集解析与播放逻辑
+    // MARK: - 剧集解析与多画质自动连播逻辑
 
     private var hasNextEpisode: Bool {
         guard let pos = currentGroupEpisodes.firstIndex(where: { $0.index == activeEpisodeIdx }) else { return false }
@@ -1717,26 +2260,34 @@ struct VideoDetailAndPlayerView: View {
         }
     }
 
+    private func resolveSourceForCurrentItem() -> VideoSource {
+        if let found = vm.videoSources.first(where: { $0.id == detailItem.sourceId }) {
+            return found
+        }
+        return VideoSource(
+            id: detailItem.sourceId,
+            name: detailItem.sourceName,
+            kind: .pushLink,
+            baseUrl: detailItem.link,
+            apiUrl: detailItem.link
+        )
+    }
+
     private func loadEpisodesAndAutoPlay() {
         isLoadingDetail = true
         detailError = nil
 
-        if item.isLocal, let path = item.localFilePath {
-            let localUrl = URL(fileURLWithPath: path)
+        if item.isLocal, let resolvedPath = vm.resolveLocalPath(item.localFilePath ?? item.link, fallbackSubfolder: "LocalVideos") {
+            let localUrl = URL(fileURLWithPath: resolvedPath)
             let ep = VideoEpisode(index: 0, name: "本地正片", url: localUrl.absoluteString, group: "本地", directStreamUrl: localUrl.absoluteString)
             episodes = [ep]
             activeGroup = "本地"
             isLoadingDetail = false
-            playStream(PlayableStream(url: localUrl, headers: [:]), episode: ep, resumeSec: item.lastPositionSec)
+            playStream(PlayableStream(url: localUrl, headers: [:], quality: "本地原画"), episode: ep, resumeSec: item.lastPositionSec)
             return
         }
 
-        guard let source = vm.videoSources.first(where: { $0.id == item.sourceId }) else {
-            isLoadingDetail = false
-            detailError = "未找到对应影视站点"
-            return
-        }
-
+        let source = resolveSourceForCurrentItem()
         Task {
             do {
                 let (updated, eps) = try await vm.videoEngine.fetchDetail(item: item, source: source)
@@ -1751,7 +2302,7 @@ struct VideoDetailAndPlayerView: View {
                     await MainActor.run { self.activeGroup = ep.group }
                     playEpisode(ep, resumeSec: savedHist?.lastPositionSec ?? 0)
                 } else {
-                    await MainActor.run { self.detailError = "未解析出可播放剧集" }
+                    await MainActor.run { self.detailError = "未解析出可播放剧集（若为网盘站点请先登录对应网盘）" }
                 }
             } catch {
                 await MainActor.run {
@@ -1766,22 +2317,34 @@ struct VideoDetailAndPlayerView: View {
         activeEpisodeIdx = ep.index
         ctrl.isBuffering = true
         ctrl.errorMessage = nil
+        availableStreams = []
+        activeStreamIndex = 0
 
-        if detailItem.isLocal, let path = detailItem.localFilePath {
-            playStream(PlayableStream(url: URL(fileURLWithPath: path), headers: [:]), episode: ep, resumeSec: resumeSec)
+        if detailItem.isLocal, let resolvedPath = vm.resolveLocalPath(detailItem.localFilePath ?? detailItem.link, fallbackSubfolder: "LocalVideos") {
+            playStream(PlayableStream(url: URL(fileURLWithPath: resolvedPath), headers: [:], quality: "本地原画"), episode: ep, resumeSec: resumeSec)
             return
         }
-        guard let source = vm.videoSources.first(where: { $0.id == detailItem.sourceId }) else { return }
 
+        let source = resolveSourceForCurrentItem()
         Task {
-            if let stream = try? await vm.videoEngine.resolvePlayableStream(episode: ep, source: source) {
-                await MainActor.run {
-                    playStream(stream, episode: ep, resumeSec: resumeSec)
+            do {
+                let streams = try await vm.videoEngine.resolvePlayableStreams(episode: ep, source: source)
+                if let first = streams.first {
+                    await MainActor.run {
+                        self.availableStreams = streams
+                        self.activeStreamIndex = 0
+                        self.playStream(first, episode: ep, resumeSec: resumeSec)
+                    }
+                } else {
+                    await MainActor.run {
+                        ctrl.isBuffering = false
+                        ctrl.errorMessage = "未能解析播放流，请尝试「嗅探重试」或切换线路"
+                    }
                 }
-            } else {
+            } catch {
                 await MainActor.run {
                     ctrl.isBuffering = false
-                    ctrl.errorMessage = "未能解析播放流，请尝试「嗅探重试」或切换线路"
+                    ctrl.errorMessage = error.localizedDescription
                 }
             }
         }
@@ -1794,7 +2357,7 @@ struct VideoDetailAndPlayerView: View {
             if let sniffed = await HeadlessWebFetcher.shared.sniffVideoStream(pageUrl: ep.url, timeoutSeconds: 12.0),
                let u = URL(string: BookSourceEngine.normalizeUrl(sniffed.streamUrl)) {
                 await MainActor.run {
-                    playStream(PlayableStream(url: u, headers: sniffed.headers), episode: ep, resumeSec: ctrl.currentTime)
+                    playStream(PlayableStream(url: u, headers: sniffed.headers, quality: "嗅探直链"), episode: ep, resumeSec: ctrl.currentTime)
                 }
             } else {
                 await MainActor.run {
@@ -1806,9 +2369,22 @@ struct VideoDetailAndPlayerView: View {
     }
 
     private func playStream(_ stream: PlayableStream, episode: VideoEpisode, resumeSec: Double) {
-        ctrl.load(stream: stream, resumeAt: resumeSec) { pos in
-            vm.recordVideoHistory(detailItem, episodeIndex: episode.index, episodeTitle: episode.name, positionSec: pos)
-        }
+        ctrl.load(
+            stream: stream,
+            resumeAt: resumeSec,
+            defaultSpeed: vm.settings.videoDefaultSpeed,
+            skipIntroSec: vm.settings.videoSkipIntroSec,
+            skipOutroSec: vm.settings.videoSkipOutroSec,
+            onProgress: { pos, dur in
+                vm.recordVideoHistory(detailItem, episodeIndex: episode.index, episodeTitle: episode.name, positionSec: pos, durationSec: dur)
+            },
+            onFinished: {
+                if vm.settings.videoAutoNextEpisode && hasNextEpisode {
+                    flashHint("自动连播下一集")
+                    playNextEpisode()
+                }
+            }
+        )
         vm.recordVideoHistory(detailItem, episodeIndex: episode.index, episodeTitle: episode.name, positionSec: resumeSec)
     }
 }

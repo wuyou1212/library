@@ -1,11 +1,11 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 书源管理页面（状态全程持久保存在 ViewModel 中，点「网页」返回后 100% 回到原位置并自动复测）
+/// 书源管理页面（v2.1.0 全面对齐 Android 版：精品源库含开箱即用漫画包 + 批量启停校验 + 6 标签完整编辑器 + 4 步实时调试器）
 struct SourceManagerView: View {
     @EnvironmentObject var vm: ArchiveViewModel
 
-    @State private var activeTab = 0 // 0=已装书源, 1=主流精品源库（对齐 Android 版）
+    @State private var activeTab = 0 // 0=已装书源, 1=主流精品源库
     @State private var importingSubId: String? = nil
     @State private var showImportUrlSheet = false
     @State private var showImportPasteSheet = false
@@ -14,6 +14,8 @@ struct SourceManagerView: View {
     @State private var importJsonText = ""
     @State private var isImportingUrl = false
     @State private var editingSource: LegadoBookSource? = nil
+    @State private var isCreatingNewSource: Bool = false
+    @State private var debuggingSource: LegadoBookSource? = nil
 
     private var palette: ArchivePalette { vm.palette }
     private var filtered: [LegadoBookSource] { vm.filteredBookSources }
@@ -47,20 +49,21 @@ struct SourceManagerView: View {
                                 icon: "doc.text.magnifyingglass",
                                 title: vm.bookSources.isEmpty ? "尚未导入任何书源" : "当前筛选条件下无匹配书源",
                                 subtitle: vm.bookSources.isEmpty
-                                    ? "可切换上方「主流精品源库」一键导入热门书源，或通过网络链接、剪贴板粘贴、本地 .json 文件导入。"
+                                    ? "可切换上方「主流精品源库」一键导入小说与漫画书源，或通过网络链接、剪贴板粘贴、本地 .json 文件导入。"
                                     : "可清除搜索关键词或切换媒介/分组/状态筛选。",
                                 actionTitle: vm.bookSources.isEmpty ? "去精品源库一键订阅" : "重置筛选",
-                                palette: palette
-                            ) {
-                                if vm.bookSources.isEmpty {
-                                    activeTab = 1
-                                } else {
-                                    vm.sourceSearchQuery = ""
-                                    vm.sourceMediaFilter = .all
-                                    vm.sourceHealthFilter = .all
-                                    vm.sourceGroupFilter = "全部分组"
+                                palette: palette,
+                                action: {
+                                    if vm.bookSources.isEmpty {
+                                        activeTab = 1
+                                    } else {
+                                        vm.sourceSearchQuery = ""
+                                        vm.sourceMediaFilter = .all
+                                        vm.sourceHealthFilter = .all
+                                        vm.sourceGroupFilter = "全部分组"
+                                    }
                                 }
-                            }
+                            )
                             .padding(16)
                         }
                     } else {
@@ -98,6 +101,19 @@ struct SourceManagerView: View {
                     Button { showImportPasteSheet = true } label: { Label("粘贴 JSON 导入", systemImage: "doc.on.clipboard") }
                     Button { showFileImporter = true } label: { Label("本地 .json 文件导入", systemImage: "folder") }
                     Divider()
+                    Button {
+                        isCreatingNewSource = true
+                        editingSource = vm.createBlankBookSource(mediaType: .novel)
+                    } label: {
+                        Label("新建小说书源", systemImage: "square.and.pencil")
+                    }
+                    Button {
+                        isCreatingNewSource = true
+                        editingSource = vm.createBlankBookSource(mediaType: .comic)
+                    } label: {
+                        Label("新建漫画书源", systemImage: "photo.badge.plus")
+                    }
+                    Divider()
                     Button { vm.disableUnreadableBookSources() } label: { Label("停用所有失效书源", systemImage: "pause.circle") }
                     Button(role: .destructive) { vm.deleteFailedBookSources() } label: { Label("删除所有失效 (\(failedCount))", systemImage: "trash") }
                 } label: {
@@ -108,9 +124,23 @@ struct SourceManagerView: View {
         .sheet(isPresented: $showImportUrlSheet) { importUrlSheet }
         .sheet(isPresented: $showImportPasteSheet) { importPasteSheet }
         .sheet(item: $editingSource) { src in
-            BookSourceEditorSheet(source: src, palette: palette) { saved in
-                vm.saveEditedBookSource(saved, originalUrl: src.bookSourceUrl)
-            }
+            BookSourceEditorSheet(
+                source: src,
+                isNew: isCreatingNewSource,
+                palette: palette,
+                onDebug: { currentDraft in
+                    debuggingSource = currentDraft
+                },
+                onSave: { saved in
+                    vm.saveEditedBookSource(saved, originalUrl: isCreatingNewSource ? nil : src.bookSourceUrl)
+                    isCreatingNewSource = false
+                }
+            )
+            .environmentObject(vm)
+        }
+        .sheet(item: $debuggingSource) { src in
+            BookSourceDebugSheet(source: src)
+                .environmentObject(vm)
         }
         .fileImporter(
             isPresented: $showFileImporter,
@@ -123,7 +153,7 @@ struct SourceManagerView: View {
         }
     }
 
-    // MARK: - 主流精品源库（对齐 Android 版一键订阅）
+    // MARK: - 主流精品源库
 
     private var curatedSubscriptionsList: some View {
         ScrollView {
@@ -162,7 +192,7 @@ struct SourceManagerView: View {
                                         ProgressView().scaleEffect(0.8)
                                             .padding(.horizontal, 12)
                                     } else {
-                                        Text("一键订阅")
+                                        Text(sub.isBuiltinPack ? "一键安装" : "一键订阅")
                                             .font(.system(size: 12.5, weight: .semibold))
                                             .foregroundColor(palette.primaryButtonFg)
                                             .padding(.horizontal, 12)
@@ -174,7 +204,7 @@ struct SourceManagerView: View {
                                 .buttonStyle(.plain)
                             } else {
                                 Button("打开网页") {
-                                    vm.openWebAuth(title: sub.name, url: sub.url, retrySourceUrl: nil)
+                                    vm.openWebAuth(title: sub.name, url: sub.url, desktopMode: true, retrySourceUrl: nil)
                                 }
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundColor(palette.inkPrimary)
@@ -287,32 +317,51 @@ struct SourceManagerView: View {
     @ViewBuilder
     private var batchActionBar: some View {
         if vm.isSourceBatchMode {
-            HStack(spacing: 10) {
-                Button("全选当前(\(filtered.count))") {
-                    vm.selectedSourceUrls = Set(filtered.map(\.bookSourceUrl))
-                }
-                .font(.system(size: 12.5, weight: .medium))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    Button("全选(\(filtered.count))") {
+                        vm.selectedSourceUrls = Set(filtered.map(\.bookSourceUrl))
+                    }
+                    .font(.system(size: 12.5, weight: .medium))
 
-                Button("反选") {
-                    let all = Set(filtered.map(\.bookSourceUrl))
-                    vm.selectedSourceUrls = all.subtracting(vm.selectedSourceUrls)
-                }
-                .font(.system(size: 12.5, weight: .medium))
+                    Button("反选") {
+                        let all = Set(filtered.map(\.bookSourceUrl))
+                        vm.selectedSourceUrls = all.subtracting(vm.selectedSourceUrls)
+                    }
+                    .font(.system(size: 12.5, weight: .medium))
 
-                Spacer()
+                    Button("启用") {
+                        vm.batchSetBookSourcesEnabled(vm.selectedSourceUrls, enabled: true)
+                    }
+                    .font(.system(size: 12.5, weight: .medium))
+                    .disabled(vm.selectedSourceUrls.isEmpty)
 
-                Button(role: .destructive) {
-                    vm.deleteBookSources(vm.selectedSourceUrls)
-                    vm.isSourceBatchMode = false
-                } label: {
-                    Text("删除所选 (\(vm.selectedSourceUrls.count))")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundColor(palette.statusError)
+                    Button("停用") {
+                        vm.batchSetBookSourcesEnabled(vm.selectedSourceUrls, enabled: false)
+                    }
+                    .font(.system(size: 12.5, weight: .medium))
+                    .disabled(vm.selectedSourceUrls.isEmpty)
+
+                    Button("校验所选") {
+                        let targets = vm.bookSources.filter { vm.selectedSourceUrls.contains($0.bookSourceUrl) }
+                        vm.startBatchCheckSources(targets)
+                    }
+                    .font(.system(size: 12.5, weight: .medium))
+                    .disabled(vm.selectedSourceUrls.isEmpty)
+
+                    Button(role: .destructive) {
+                        vm.deleteBookSources(vm.selectedSourceUrls)
+                        vm.isSourceBatchMode = false
+                    } label: {
+                        Text("删除 (\(vm.selectedSourceUrls.count))")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(palette.statusError)
+                    }
+                    .disabled(vm.selectedSourceUrls.isEmpty)
                 }
-                .disabled(vm.selectedSourceUrls.isEmpty)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 7)
             .background(palette.surfaceSubtle)
         }
     }
@@ -374,7 +423,7 @@ struct SourceManagerView: View {
                 .tint(palette.primaryButtonBg)
             }
 
-            HStack(spacing: 12) {
+            HStack(spacing: 11) {
                 Text(health?.message ?? (src.enabled ? "已启用 · \(src.displayGroup)" : "已停用 · \(src.displayGroup)"))
                     .font(.system(size: 11.5))
                     .foregroundColor(statusTextColor(health?.state))
@@ -387,16 +436,30 @@ struct SourceManagerView: View {
                     .foregroundColor(palette.inkPrimary)
                     .buttonStyle(.plain)
 
-                Button("编辑") { editingSource = src }
+                Button("调试") { debuggingSource = src }
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(palette.inkPrimary)
                     .buttonStyle(.plain)
+
+                Button("编辑") {
+                    isCreatingNewSource = false
+                    editingSource = src
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(palette.inkPrimary)
+                .buttonStyle(.plain)
 
                 Button("网页") {
                     let target = (src.loginUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                         ? src.loginUrl!
                         : src.bookSourceUrl
-                    vm.openWebAuth(title: src.bookSourceName, url: target, retrySourceUrl: src.bookSourceUrl)
+                    vm.openWebAuth(
+                        title: src.bookSourceName,
+                        url: target,
+                        desktopMode: true,
+                        retrySourceUrl: src.bookSourceUrl,
+                        retryTarget: .sourceCheck(src.bookSourceUrl)
+                    )
                 }
                 .font(.system(size: 12, weight: .medium))
                 .foregroundColor(palette.inkPrimary)
@@ -514,22 +577,181 @@ struct SourceManagerView: View {
     }
 }
 
-// MARK: - 可视化书源编辑器（表单 + 原始 JSON 双模式）
+// MARK: - 4 步实时书源调试器（搜索/发现 → 详情 → 目录 → 正文，1:1 对齐 Android BookSourceDebugSheet）
+
+struct BookSourceDebugSheet: View {
+    @EnvironmentObject var vm: ArchiveViewModel
+    let source: LegadoBookSource
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var keyword: String = "凡人"
+    @State private var isRunning: Bool = false
+    @State private var steps: [SourceDebugStep] = []
+
+    private var palette: ArchivePalette { vm.palette }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    TextField("输入调试关键词（留空则测发现榜）", text: $keyword)
+                        .font(.system(size: 13.5))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8.5)
+                        .background(palette.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
+
+                    Button {
+                        runDebug()
+                    } label: {
+                        HStack(spacing: 5) {
+                            if isRunning { ProgressView().scaleEffect(0.75).tint(palette.primaryButtonFg) }
+                            Text(isRunning ? "运行中" : "开始调试")
+                                .font(.system(size: 13.5, weight: .semibold))
+                        }
+                        .foregroundColor(palette.primaryButtonFg)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(palette.primaryButtonBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .disabled(isRunning)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+
+                if steps.isEmpty && !isRunning {
+                    ScrollView {
+                        ArchiveEmptyCard(
+                            icon: "ant",
+                            title: "准备调试「\(source.bookSourceName)」",
+                            subtitle: "将依次实测：1) 搜索/发现列表 → 2) 书籍详情 → 3) 章节目录 → 4) 首章正文/漫画图页，并输出完整解析诊断日志。",
+                            actionTitle: "立即开始 4 步诊断",
+                            palette: palette,
+                            action: { runDebug() }
+                        )
+                        .padding(16)
+                    }
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            ForEach(steps) { step in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: step.success ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                                            .foregroundColor(step.success ? palette.statusOk : palette.statusError)
+                                        Text(step.stage)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundColor(palette.inkPrimary)
+                                        Spacer()
+                                        Text(step.summary)
+                                            .font(.system(size: 11.5, design: .monospaced))
+                                            .foregroundColor(step.success ? palette.statusOk : palette.statusError)
+                                    }
+                                    if !step.detail.isEmpty {
+                                        Text(step.detail)
+                                            .font(.system(size: 11.5, design: .monospaced))
+                                            .foregroundColor(palette.inkSecondary)
+                                            .textSelection(.enabled)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(8)
+                                            .background(palette.surfaceSubtle)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    }
+                                }
+                                .padding(12)
+                                .background(palette.surface)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.hairline, lineWidth: 0.8))
+                            }
+                        }
+                        .padding(16)
+                    }
+                }
+            }
+            .background(palette.background.ignoresSafeArea())
+            .navigationTitle("书源调试")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .onAppear {
+                if let kw = source.ruleSearch?.checkKeyWord, !kw.isEmpty {
+                    keyword = kw
+                } else if source.mediaType == .comic {
+                    keyword = "海贼王"
+                }
+                runDebug()
+            }
+        }
+    }
+
+    private func runDebug() {
+        isRunning = true
+        steps = []
+        Task {
+            let res = await vm.debugBookSource(source, keyword: keyword)
+            await MainActor.run {
+                self.steps = res
+                self.isRunning = false
+            }
+        }
+    }
+}
+
+// MARK: - 完整 6 标签可视化书源编辑器（基础 / 搜索 / 发现 / 详情 / 目录 / 正文 + 原始 JSON，全字段无损）
 
 struct BookSourceEditorSheet: View {
+    @EnvironmentObject var vm: ArchiveViewModel
     let source: LegadoBookSource
+    var isNew: Bool = false
     let palette: ArchivePalette
+    var onDebug: ((LegadoBookSource) -> Void)? = nil
     let onSave: (LegadoBookSource) -> Void
     @Environment(\.dismiss) private var dismiss
 
-    @State private var editMode = 0 // 0=规则表单, 1=原始JSON
+    enum EditorTab: Int, CaseIterable, Identifiable {
+        case basic = 0
+        case search = 1
+        case explore = 2
+        case info = 3
+        case toc = 4
+        case content = 5
+        case rawJson = 6
+
+        var id: Int { rawValue }
+        var label: String {
+            switch self {
+            case .basic: return "基础"
+            case .search: return "搜索"
+            case .explore: return "发现"
+            case .info: return "详情"
+            case .toc: return "目录"
+            case .content: return "正文"
+            case .rawJson: return "JSON"
+            }
+        }
+    }
+
+    @State private var activeTab: EditorTab = .basic
     @State private var draft: LegadoBookSource
     @State private var rawJson: String = ""
     @State private var jsonError: String? = nil
 
-    init(source: LegadoBookSource, palette: ArchivePalette, onSave: @escaping (LegadoBookSource) -> Void) {
+    init(
+        source: LegadoBookSource,
+        isNew: Bool = false,
+        palette: ArchivePalette,
+        onDebug: ((LegadoBookSource) -> Void)? = nil,
+        onSave: @escaping (LegadoBookSource) -> Void
+    ) {
         self.source = source
+        self.isNew = isNew
         self.palette = palette
+        self.onDebug = onDebug
         self.onSave = onSave
         self._draft = State(initialValue: source)
     }
@@ -537,83 +759,51 @@ struct BookSourceEditorSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("", selection: $editMode) {
-                    Text("规则表单").tag(0)
-                    Text("原始 JSON").tag(1)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .onChange(of: editMode) { newMode in
-                    if newMode == 1 {
-                        syncDraftToJson()
-                    } else {
-                        tryApplyJsonToDraft()
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(EditorTab.allCases) { tab in
+                            ArchiveChip(title: tab.label, selected: activeTab == tab, palette: palette) {
+                                if activeTab == .rawJson && tab != .rawJson {
+                                    _ = tryApplyJsonToDraft()
+                                } else if tab == .rawJson {
+                                    syncDraftToJson()
+                                }
+                                activeTab = tab
+                            }
+                        }
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
                 }
 
-                if editMode == 0 {
-                    Form {
-                        Section("基本信息") {
-                            TextField("书源名称", text: $draft.bookSourceName)
-                            TextField("书源 URL", text: $draft.bookSourceUrl)
-                                .textInputAutocapitalization(.never)
-                                .disableAutocorrection(true)
-                            TextField("书源分组", text: optionalBinding(\.bookSourceGroup))
-                            Picker("媒介类型", selection: $draft.bookSourceType) {
-                                Text("小说 (0)").tag(0)
-                                Text("漫画 (2)").tag(2)
-                            }
-                            Toggle("启用书源", isOn: $draft.enabled)
-                            Toggle("启用发现", isOn: $draft.enabledExplore)
-                            TextField("登录验证 URL (loginUrl)", text: optionalBinding(\.loginUrl))
-                                .textInputAutocapitalization(.never)
-                                .disableAutocorrection(true)
-                            TextField("请求头 JSON (header)", text: optionalBinding(\.header))
-                                .textInputAutocapitalization(.never)
-                                .disableAutocorrection(true)
-                        }
-                        Section("搜索与发现") {
-                            TextField("搜索地址 (searchUrl)", text: optionalBinding(\.searchUrl))
-                                .textInputAutocapitalization(.never)
-                                .disableAutocorrection(true)
-                            TextField("发现分类 (exploreUrl)", text: optionalBinding(\.exploreUrl), axis: .vertical)
-                                .lineLimit(3...8)
-                                .textInputAutocapitalization(.never)
-                                .disableAutocorrection(true)
-                        }
-                        Section("注释说明") {
-                            TextField("书源注释", text: optionalBinding(\.bookSourceComment), axis: .vertical)
-                                .lineLimit(2...6)
-                        }
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if let err = jsonError {
-                            Text(err)
-                                .font(.system(size: 12))
-                                .foregroundColor(palette.statusError)
-                                .padding(.horizontal, 16)
-                        }
-                        TextEditor(text: $rawJson)
-                            .font(.system(size: 12, design: .monospaced))
-                            .padding(10)
-                            .background(palette.surfaceSubtle)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .padding(.horizontal, 16)
-                            .padding(.bottom, 12)
-                    }
+                switch activeTab {
+                case .basic: basicTabForm
+                case .search: searchTabForm
+                case .explore: exploreTabForm
+                case .info: infoTabForm
+                case .toc: tocTabForm
+                case .content: contentTabForm
+                case .rawJson: rawJsonEditor
                 }
             }
-            .navigationTitle("编辑书源")
+            .navigationTitle(isNew ? "新建书源" : "编辑书源")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("取消") { dismiss() }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if let debugCb = onDebug {
+                        Button("调试") {
+                            if activeTab == .rawJson { _ = tryApplyJsonToDraft() }
+                            dismiss()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                debugCb(draft)
+                            }
+                        }
+                    }
                     Button("保存") {
-                        if editMode == 1 {
+                        if activeTab == .rawJson {
                             if tryApplyJsonToDraft() {
                                 onSave(draft)
                                 dismiss()
@@ -630,10 +820,211 @@ struct BookSourceEditorSheet: View {
         }
     }
 
+    private var basicTabForm: some View {
+        Form {
+            Section("标识与状态") {
+                ruleField("书源名称", text: $draft.bookSourceName)
+                ruleField("书源 URL", text: $draft.bookSourceUrl)
+                ruleField("书源分组", text: optionalBinding(\.bookSourceGroup))
+                Picker("媒介类型", selection: $draft.bookSourceType) {
+                    Text("小说 (0)").tag(0)
+                    Text("音频 (1)").tag(1)
+                    Text("漫画 (2)").tag(2)
+                    Text("文件 (3)").tag(3)
+                }
+                Stepper("权重 (weight)：\(draft.weight)", value: $draft.weight, in: -999...9999)
+                Toggle("启用书源", isOn: $draft.enabled)
+                Toggle("启用发现", isOn: $draft.enabledExplore)
+            }
+            Section("请求头与登录脚本") {
+                ruleField("请求头 header", text: optionalBinding(\.header), multiline: true)
+                ruleField("登录页 loginUrl", text: optionalBinding(\.loginUrl))
+                ruleField("登录校验 loginCheckJs", text: optionalBinding(\.loginCheckJs), multiline: true)
+                ruleField("并发控制 concurrentRate", text: optionalBinding(\.concurrentRate))
+                ruleField("详情 URL 正则 bookUrlPattern", text: optionalBinding(\.bookUrlPattern))
+                ruleField("封面解密 coverDecodeJs", text: optionalBinding(\.coverDecodeJs), multiline: true)
+                ruleField("公共 JS 库 jsLib", text: optionalBinding(\.jsLib), multiline: true)
+                ruleField("书源注释", text: optionalBinding(\.bookSourceComment), multiline: true)
+            }
+        }
+    }
+
+    private var searchTabForm: some View {
+        Form {
+            Section("搜索入口") {
+                ruleField("搜索地址 searchUrl", text: optionalBinding(\.searchUrl), multiline: true)
+                ruleField("校验关键词 checkKeyWord", text: searchBinding(\.checkKeyWord))
+            }
+            Section("搜索结果解析规则 (ruleSearch)") {
+                ruleField("书籍列表 bookList", text: searchBinding(\.bookList))
+                ruleField("书名 name", text: searchBinding(\.name))
+                ruleField("作者 author", text: searchBinding(\.author))
+                ruleField("分类 kind", text: searchBinding(\.kind))
+                ruleField("字数 wordCount", text: searchBinding(\.wordCount))
+                ruleField("最新章节 lastChapter", text: searchBinding(\.lastChapter))
+                ruleField("简介 intro", text: searchBinding(\.intro))
+                ruleField("封面 coverUrl", text: searchBinding(\.coverUrl))
+                ruleField("详情页 bookUrl", text: searchBinding(\.bookUrl))
+            }
+        }
+    }
+
+    private var exploreTabForm: some View {
+        Form {
+            Section("发现榜单地址") {
+                ruleField("发现分类 exploreUrl", text: optionalBinding(\.exploreUrl), multiline: true)
+            }
+            Section("发现解析规则 (ruleExplore)") {
+                ruleField("书籍列表 bookList", text: exploreBinding(\.bookList))
+                ruleField("书名 name", text: exploreBinding(\.name))
+                ruleField("作者 author", text: exploreBinding(\.author))
+                ruleField("分类 kind", text: exploreBinding(\.kind))
+                ruleField("字数 wordCount", text: exploreBinding(\.wordCount))
+                ruleField("最新章节 lastChapter", text: exploreBinding(\.lastChapter))
+                ruleField("简介 intro", text: exploreBinding(\.intro))
+                ruleField("封面 coverUrl", text: exploreBinding(\.coverUrl))
+                ruleField("详情页 bookUrl", text: exploreBinding(\.bookUrl))
+            }
+        }
+    }
+
+    private var infoTabForm: some View {
+        Form {
+            Section("书籍详情页规则 (ruleBookInfo)") {
+                ruleField("预处理 init", text: infoBinding(\.`init`), multiline: true)
+                ruleField("书名 name", text: infoBinding(\.name))
+                ruleField("作者 author", text: infoBinding(\.author))
+                ruleField("分类 kind", text: infoBinding(\.kind))
+                ruleField("字数 wordCount", text: infoBinding(\.wordCount))
+                ruleField("最新章节 lastChapter", text: infoBinding(\.lastChapter))
+                ruleField("简介 intro", text: infoBinding(\.intro), multiline: true)
+                ruleField("封面 coverUrl", text: infoBinding(\.coverUrl))
+                ruleField("目录页 tocUrl", text: infoBinding(\.tocUrl))
+            }
+        }
+    }
+
+    private var tocTabForm: some View {
+        Form {
+            Section("章节目录规则 (ruleToc)") {
+                ruleField("前置脚本 preUpdateJs", text: tocBinding(\.preUpdateJs), multiline: true)
+                ruleField("章节列表 chapterList", text: tocBinding(\.chapterList))
+                ruleField("章节名 chapterName", text: tocBinding(\.chapterName))
+                ruleField("章节链接 chapterUrl", text: tocBinding(\.chapterUrl))
+                ruleField("分卷标识 isVolume", text: tocBinding(\.isVolume))
+                ruleField("VIP 标识 isVip", text: tocBinding(\.isVip))
+                ruleField("目录下一页 nextTocUrl", text: tocBinding(\.nextTocUrl))
+            }
+        }
+    }
+
+    private var contentTabForm: some View {
+        Form {
+            Section("正文与漫画图页规则 (ruleContent)") {
+                ruleField("正文规则 content", text: contentBinding(\.content), multiline: true)
+                ruleField("章节标题 title", text: contentBinding(\.title))
+                ruleField("下一页 nextContentUrl", text: contentBinding(\.nextContentUrl))
+                ruleField("净化正则 replaceRegex", text: contentBinding(\.replaceRegex), multiline: true)
+                ruleField("注入脚本 webJs", text: contentBinding(\.webJs), multiline: true)
+                ruleField("资源嗅探 sourceRegex", text: contentBinding(\.sourceRegex))
+                ruleField("图片样式 imageStyle", text: contentBinding(\.imageStyle))
+                ruleField("图片解密 imageDecode", text: contentBinding(\.imageDecode), multiline: true)
+            }
+        }
+    }
+
+    private var rawJsonEditor: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let err = jsonError {
+                Text(err)
+                    .font(.system(size: 12))
+                    .foregroundColor(palette.statusError)
+                    .padding(.horizontal, 16)
+            }
+            TextEditor(text: $rawJson)
+                .font(.system(size: 12, design: .monospaced))
+                .padding(10)
+                .background(palette.surfaceSubtle)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+        }
+    }
+
+    private func ruleField(_ label: String, text: Binding<String>, multiline: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                .foregroundColor(palette.inkMuted)
+            if multiline {
+                TextField(label, text: text, axis: .vertical)
+                    .lineLimit(2...6)
+                    .font(.system(size: 13, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .disableAutocorrection(true)
+            } else {
+                TextField(label, text: text)
+                    .font(.system(size: 13, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .disableAutocorrection(true)
+            }
+        }
+    }
+
     private func optionalBinding(_ keyPath: WritableKeyPath<LegadoBookSource, String?>) -> Binding<String> {
         Binding(
             get: { draft[keyPath: keyPath] ?? "" },
             set: { draft[keyPath: keyPath] = $0.isEmpty ? nil : $0 }
+        )
+    }
+
+    private func searchBinding(_ keyPath: WritableKeyPath<LegadoSearchRule, String?>) -> Binding<String> {
+        Binding(
+            get: { draft.ruleSearch?[keyPath: keyPath] ?? "" },
+            set: {
+                if draft.ruleSearch == nil { draft.ruleSearch = LegadoSearchRule() }
+                draft.ruleSearch?[keyPath: keyPath] = $0.isEmpty ? nil : $0
+            }
+        )
+    }
+
+    private func exploreBinding(_ keyPath: WritableKeyPath<LegadoExploreRule, String?>) -> Binding<String> {
+        Binding(
+            get: { draft.ruleExplore?[keyPath: keyPath] ?? "" },
+            set: {
+                if draft.ruleExplore == nil { draft.ruleExplore = LegadoExploreRule() }
+                draft.ruleExplore?[keyPath: keyPath] = $0.isEmpty ? nil : $0
+            }
+        )
+    }
+
+    private func infoBinding(_ keyPath: WritableKeyPath<LegadoBookInfoRule, String?>) -> Binding<String> {
+        Binding(
+            get: { draft.ruleBookInfo?[keyPath: keyPath] ?? "" },
+            set: {
+                if draft.ruleBookInfo == nil { draft.ruleBookInfo = LegadoBookInfoRule() }
+                draft.ruleBookInfo?[keyPath: keyPath] = $0.isEmpty ? nil : $0
+            }
+        )
+    }
+
+    private func tocBinding(_ keyPath: WritableKeyPath<LegadoTocRule, String?>) -> Binding<String> {
+        Binding(
+            get: { draft.ruleToc?[keyPath: keyPath] ?? "" },
+            set: {
+                if draft.ruleToc == nil { draft.ruleToc = LegadoTocRule() }
+                draft.ruleToc?[keyPath: keyPath] = $0.isEmpty ? nil : $0
+            }
+        )
+    }
+
+    private func contentBinding(_ keyPath: WritableKeyPath<LegadoContentRule, String?>) -> Binding<String> {
+        Binding(
+            get: { draft.ruleContent?[keyPath: keyPath] ?? "" },
+            set: {
+                if draft.ruleContent == nil { draft.ruleContent = LegadoContentRule() }
+                draft.ruleContent?[keyPath: keyPath] = $0.isEmpty ? nil : $0
+            }
         )
     }
 

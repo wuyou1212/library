@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// 文库首页（1:1 复刻 Android DiscoverScreen）：
-/// - 顶部「小说｜漫画」彻底独立双频道，互不干涉；
-/// - 立体展架：3D 等轴测立体交互书架（横滑惯性切卷、点击抽出、再点直达）+ SelectedBookMetaBar + 分类横滑 + 3列精装网格/列表；
-/// - 书源切换弹窗支持按名称 / 分组 / 域名实时搜索 + 左滑删除；
-/// - 书源广场：搜索条 + 分组菜单 + 手风琴分类展开 + 原生左滑删除。
+/// 文库首页（v2.1.0 全面对齐 Android DiscoverScreen）：
+/// - 顶部「小说｜漫画」彻底独立双频道，内置开箱即用漫画与名著开放源，零门槛体验；
+/// - 立体展架：3D 等轴测立体交互书架 + SelectedBookMetaBar + 分类横滑 + 3列精装网格/列表；
+/// - 报错卡内置「重试拉取」+「网页验证（自动回跳重试）」+「切换书源」完整闭环；
+/// - 书源广场：后台异步预解析发现分类（彻底不卡主线程）+ 不截断全部分类展示 + 原生左滑删除。
 struct DiscoverView: View {
     @EnvironmentObject var vm: ArchiveViewModel
     let onOpenBook: (BookItem) -> Void
@@ -16,6 +16,7 @@ struct DiscoverView: View {
     @State private var plazaFilterQuery = ""
     @State private var plazaGroupFilter = "全部分组"
     @State private var expandedPlazaSourceUrl: String? = nil
+    @State private var showAllCategoriesForSource: Set<String> = []
 
     private var palette: ArchivePalette { vm.palette }
     private var channelState: DiscoverChannelState { vm.activeDiscoverState }
@@ -69,10 +70,18 @@ struct DiscoverView: View {
         }
         .onChange(of: vm.discoverChannel) { _ in
             plazaGroupFilter = "全部分组"
+            if vm.discoverPlazaMode {
+                vm.preloadExploreCategories(for: channelSources)
+            }
+        }
+        .onChange(of: vm.discoverPlazaMode) { isPlaza in
+            if isPlaza {
+                vm.preloadExploreCategories(for: channelSources)
+            }
         }
     }
 
-    // MARK: - 顶栏（对齐 Android DiscoverBrandHeader）
+    // MARK: - 顶栏
 
     private var topHeaderBar: some View {
         HStack(spacing: 10) {
@@ -190,7 +199,7 @@ struct DiscoverView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - 立体展架模式（1:1 复刻 Android DiscoverShelf3DBody）
+    // MARK: - 立体展架模式
 
     private var shelfShowcaseContent: some View {
         let books = channelState.books
@@ -203,15 +212,20 @@ struct DiscoverView: View {
                     ArchiveEmptyCard(
                         icon: vm.discoverChannel == .novel ? "books.vertical" : "sparkles.rectangle.stack",
                         title: "尚未导入\(vm.discoverChannel.label)发现书源",
-                        subtitle: "小说与漫画文库相互独立互不干涉。前往「书源管理 → 主流精品源库」可一键订阅热门小说与漫画合集。",
-                        actionTitle: "前往书源管理",
+                        subtitle: "小说与漫画文库相互独立互不干涉。可一键安装开箱即用漫画与公版名著源包，或前往「书源管理 → 主流精品源库」订阅社区源。",
+                        actionTitle: "一键安装内置漫画与名著源",
                         palette: palette,
-                        action: onOpenSourceManager
+                        secondaryActionTitle: "前往书源管理",
+                        action: {
+                            if let pack = CuratedBookSubscription.defaults.first(where: { $0.isBuiltinPack }) {
+                                Task { await vm.importCuratedSubscription(pack) }
+                            }
+                        },
+                        secondaryAction: onOpenSourceManager
                     )
                     .padding(.horizontal, 16)
                     .padding(.top, 24)
                 } else {
-                    // 单行书源选择胶囊 + 书目数 + 视图切换（对齐 Android 发现页顶栏控制行）
                     HStack(spacing: 8) {
                         Button {
                             sourcePickerQuery = ""
@@ -269,7 +283,6 @@ struct DiscoverView: View {
                     }
                     .padding(.horizontal, 16)
 
-                    // 分类快捷切换横滑条
                     let selectableCats = channelState.categories.filter { !$0.isHeader && !$0.url.isEmpty }
                     if !selectableCats.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -298,19 +311,48 @@ struct DiscoverView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 80)
                     } else if let err = channelState.error, books.isEmpty {
-                        ArchiveEmptyCard(
-                            icon: "exclamationmark.triangle",
-                            title: "当前分类加载未成功",
-                            subtitle: err,
-                            actionTitle: "重试拉取",
-                            palette: palette
-                        ) {
-                            vm.refreshActiveDiscover()
+                        VStack(spacing: 10) {
+                            ArchiveEmptyCard(
+                                icon: "exclamationmark.triangle",
+                                title: "当前分类加载未成功",
+                                subtitle: err,
+                                actionTitle: "重试拉取",
+                                palette: palette,
+                                secondaryActionTitle: channelState.authUrl != nil ? "内置网页验证" : nil,
+                                action: { vm.refreshActiveDiscover() },
+                                secondaryAction: {
+                                    if let authUrl = channelState.authUrl {
+                                        vm.openWebAuth(
+                                            title: "\(channelState.sourceName) 网页验证",
+                                            url: authUrl,
+                                            hint: "请在网页中完成人机验证或登录后，点击右上角「完成并重试」自动重新加载书单。",
+                                            desktopMode: true,
+                                            retryTarget: .discover(vm.discoverChannel)
+                                        )
+                                    }
+                                }
+                            )
+
+                            if channelSources.count > 1 {
+                                Button {
+                                    sourcePickerQuery = ""
+                                    showSourcePicker = true
+                                } label: {
+                                    Text("切换其他\(vm.discoverChannel.label)书源")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundColor(palette.inkSecondary)
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 8)
+                                        .background(palette.surface)
+                                        .clipShape(Capsule())
+                                        .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.8))
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                         .padding(.horizontal, 16)
                         .padding(.top, 12)
                     } else {
-                        // ★ Android 同款招牌：3D 等轴测立体交互书架
                         IsometricBookshelf3DView(
                             books: books,
                             selectedIndex: safeIndex,
@@ -322,7 +364,6 @@ struct DiscoverView: View {
                             onOpenBook: onOpenBook
                         )
 
-                        // ★ Android 同款：无框建筑级信息行与 < 01 / 20 > 分页器
                         SelectedBookMetaBarView(
                             book: activeBook,
                             currentIndex: safeIndex,
@@ -340,7 +381,6 @@ struct DiscoverView: View {
                             onOpenBook: onOpenBook
                         )
 
-                        // 下方完整图书列表（对齐 Android Collection / Region）
                         ArchiveSectionHeaderView(
                             indexLabel: "Collection / Region",
                             title: "图书列表",
@@ -395,7 +435,7 @@ struct DiscoverView: View {
         .refreshable { vm.refreshActiveDiscover() }
     }
 
-    // MARK: - 书源广场（搜索条 + 分组筛选 + 手风琴分类 + 原生左滑删除）
+    // MARK: - 书源广场（异步缓存分类 + 不截断展开）
 
     private var plazaContent: some View {
         VStack(spacing: 8) {
@@ -490,15 +530,24 @@ struct DiscoverView: View {
                 .scrollContentBackground(.hidden)
             }
         }
+        .task {
+            vm.preloadExploreCategories(for: channelSources)
+        }
     }
 
     private func plazaSourceRow(_ source: LegadoBookSource) -> some View {
         let isExpanded = expandedPlazaSourceUrl == source.bookSourceUrl
-        let cats = vm.bookEngine.parseExploreCategories(source).filter { !$0.isHeader && !$0.url.isEmpty }
+        let allCats = vm.cachedExploreCategories(for: source).filter { !$0.isHeader && !$0.url.isEmpty }
+        let showingAll = showAllCategoriesForSource.contains(source.bookSourceUrl)
+        let displayedCats = (showingAll || allCats.count <= 24) ? allCats : Array(allCats.prefix(24))
+
         return VStack(alignment: .leading, spacing: 10) {
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     expandedPlazaSourceUrl = isExpanded ? nil : source.bookSourceUrl
+                }
+                if allCats.isEmpty {
+                    vm.preloadExploreCategories(for: [source])
                 }
             } label: {
                 HStack(spacing: 10) {
@@ -516,7 +565,7 @@ struct DiscoverView: View {
                                 .background(palette.surfaceSubtle)
                                 .clipShape(Capsule())
                         }
-                        Text("\(cats.count) 个发现分类 · 左滑可删除")
+                        Text(allCats.isEmpty ? "点击展开解析分类 · 左滑可删除" : "\(allCats.count) 个发现分类 · 左滑可删除")
                             .font(.system(size: 11.5))
                             .foregroundColor(palette.inkMuted)
                     }
@@ -528,9 +577,9 @@ struct DiscoverView: View {
             }
             .buttonStyle(.plain)
 
-            if isExpanded && !cats.isEmpty {
+            if isExpanded && !displayedCats.isEmpty {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], spacing: 8) {
-                    ForEach(cats.prefix(36)) { cat in
+                    ForEach(displayedCats) { cat in
                         Button {
                             vm.selectDiscoverSource(source, preferredCategoryTitle: cat.title, mediaOverride: vm.discoverChannel)
                             withAnimation { vm.discoverPlazaMode = false }
@@ -547,6 +596,21 @@ struct DiscoverView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                }
+
+                if allCats.count > 24 && !showingAll {
+                    Button {
+                        withAnimation { showAllCategoriesForSource.insert(source.bookSourceUrl) }
+                    } label: {
+                        Text("展开全部 \(allCats.count) 个分类")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(palette.inkSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(palette.surfaceSubtle.opacity(0.6))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -580,7 +644,8 @@ struct DiscoverView: View {
                         badge: book.mediaType.codePrefix,
                         palette: palette,
                         aspectRatio: 0.72,
-                        cornerRadius: 5
+                        cornerRadius: 5,
+                        localFilePath: book.coverFilePath
                     )
                 }
                 .padding(6)
@@ -612,7 +677,8 @@ struct DiscoverView: View {
                     code: book.catalogCode,
                     badge: book.mediaType.codePrefix,
                     palette: palette,
-                    cornerRadius: 8
+                    cornerRadius: 8,
+                    localFilePath: book.coverFilePath
                 )
                 .frame(width: 64)
 
@@ -653,7 +719,7 @@ struct DiscoverView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - 书源切换弹窗（带实时名称搜索 + 左滑删除）
+    // MARK: - 书源切换弹窗
 
     private var sourcePickerSheet: some View {
         NavigationStack {

@@ -1,17 +1,28 @@
 import SwiftUI
 
-/// 图书馆（Library Archive）8 套低饱和档案美学主题预设（与 Android 版色彩体系完全对齐）
+/// 图书馆（Library Archive）8 套低饱和档案美学主题预设（4 浅 + 4 深，1:1 对齐 Android 版）
 enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
     case paperMono = "PAPER_MONO"
     case warmLinen = "WARM_LINEN"
     case sageStudio = "SAGE_STUDIO"
     case slateMist = "SLATE_MIST"
-    case roseParchment = "ROSE_PARCHMENT"
     case charcoalInk = "CHARCOAL_INK"
     case espressoNight = "ESPRESSO_NIGHT"
     case midnightPrussian = "MIDNIGHT_PRUSSIAN"
+    case forestNight = "FOREST_NIGHT"
 
     var id: String { rawValue }
+
+    init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+        if let preset = ArchiveThemePreset(rawValue: raw) {
+            self = preset
+        } else if raw == "ROSE_PARCHMENT" {
+            self = .warmLinen
+        } else {
+            self = .paperMono
+        }
+    }
 
     var displayName: String {
         switch self {
@@ -19,10 +30,10 @@ enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
         case .warmLinen: return "旧书宣纸"
         case .sageStudio: return "青瓷松烟"
         case .slateMist: return "静岚冷灰"
-        case .roseParchment: return "绯霞藏纸"
         case .charcoalInk: return "炭墨暗夜"
         case .espressoNight: return "胡桃深焙"
         case .midnightPrussian: return "子夜靛蓝"
+        case .forestNight: return "墨松护眼"
         }
     }
 
@@ -32,16 +43,16 @@ enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
         case .warmLinen: return "柔和复古护眼宣纸"
         case .sageStudio: return "淡雅青苔书斋绿"
         case .slateMist: return "克制冷峻建筑灰"
-        case .roseParchment: return "温润浅绯手札纸"
         case .charcoalInk: return "低眩光深炭墨黑"
         case .espressoNight: return "暖调咖啡羊皮夜"
         case .midnightPrussian: return "静谧普鲁士蓝夜"
+        case .forestNight: return "低对比深林护眼"
         }
     }
 
     var isDark: Bool {
         switch self {
-        case .charcoalInk, .espressoNight, .midnightPrussian: return true
+        case .charcoalInk, .espressoNight, .midnightPrussian, .forestNight: return true
         default: return false
         }
     }
@@ -65,7 +76,7 @@ enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
                 statusOk: Color(hex: 0x2F6B48),
                 statusWarn: Color(hex: 0x9A6B22),
                 statusError: Color(hex: 0xA83A32),
-                gridLine: Color(hex: 0x161614).opacity(0.035),
+                gridLine: Color(hex: 0x161614).opacity(0.036),
                 bookBoardFront: Color(hex: 0xFCFAF6),
                 bookBoardSpine: Color(hex: 0xF0EDE5),
                 bookPageTop: Color(hex: 0xF7F4EC),
@@ -113,7 +124,7 @@ enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
                 statusOk: Color(hex: 0x2B6F4C),
                 statusWarn: Color(hex: 0x9A6B22),
                 statusError: Color(hex: 0xA83A32),
-                gridLine: Color(hex: 0x17211A).opacity(0.035),
+                gridLine: Color(hex: 0x17211A).opacity(0.036),
                 bookBoardFront: Color(hex: 0xF8FBF7),
                 bookBoardSpine: Color(hex: 0xE2EAE0),
                 bookPageTop: Color(hex: 0xEEF3ED),
@@ -137,36 +148,12 @@ enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
                 statusOk: Color(hex: 0x2E6C4D),
                 statusWarn: Color(hex: 0x9B6B24),
                 statusError: Color(hex: 0xAC3C34),
-                gridLine: Color(hex: 0x181C21).opacity(0.035),
+                gridLine: Color(hex: 0x181C21).opacity(0.036),
                 bookBoardFront: Color(hex: 0xFAFBFC),
                 bookBoardSpine: Color(hex: 0xE5E8EC),
                 bookPageTop: Color(hex: 0xF0F2F5),
                 bookEdge: Color(hex: 0xC2C8D0),
                 bookShadow: Color(hex: 0x141A22).opacity(0.17)
-            )
-        case .roseParchment:
-            return ArchivePalette(
-                isDark: false,
-                background: Color(hex: 0xF4EEEB),
-                surface: Color(hex: 0xFAF6F4),
-                surfaceSubtle: Color(hex: 0xEAE1DC),
-                surfaceRaised: Color(hex: 0xFFFDFC),
-                inkPrimary: Color(hex: 0x261A18),
-                inkSecondary: Color(hex: 0x5E4B47),
-                inkMuted: Color(hex: 0x927E7A),
-                hairline: Color(hex: 0xE0D4CE),
-                borderStrong: Color(hex: 0xCCBDBA),
-                primaryButtonBg: Color(hex: 0x33221F),
-                primaryButtonFg: Color(hex: 0xFAF5F2),
-                statusOk: Color(hex: 0x356A4A),
-                statusWarn: Color(hex: 0x9D6924),
-                statusError: Color(hex: 0xAF3931),
-                gridLine: Color(hex: 0x261A18).opacity(0.035),
-                bookBoardFront: Color(hex: 0xFDF9F7),
-                bookBoardSpine: Color(hex: 0xEDE2DC),
-                bookPageTop: Color(hex: 0xF6EEE9),
-                bookEdge: Color(hex: 0xCEBEB6),
-                bookShadow: Color(hex: 0x2B1A16).opacity(0.17)
             )
         case .charcoalInk:
             return ArchivePalette(
@@ -185,7 +172,7 @@ enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
                 statusOk: Color(hex: 0x62B082),
                 statusWarn: Color(hex: 0xD4A24E),
                 statusError: Color(hex: 0xDF6A62),
-                gridLine: Color.white.opacity(0.03),
+                gridLine: Color.white.opacity(0.032),
                 bookBoardFront: Color(hex: 0x222220),
                 bookBoardSpine: Color(hex: 0x191917),
                 bookPageTop: Color(hex: 0x2B2B28),
@@ -209,7 +196,7 @@ enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
                 statusOk: Color(hex: 0x67B385),
                 statusWarn: Color(hex: 0xD8A452),
                 statusError: Color(hex: 0xE06D64),
-                gridLine: Color.white.opacity(0.03),
+                gridLine: Color.white.opacity(0.032),
                 bookBoardFront: Color(hex: 0x27201B),
                 bookBoardSpine: Color(hex: 0x1D1713),
                 bookPageTop: Color(hex: 0x312822),
@@ -233,11 +220,35 @@ enum ArchiveThemePreset: String, CaseIterable, Codable, Identifiable {
                 statusOk: Color(hex: 0x62B58A),
                 statusWarn: Color(hex: 0xD8AA57),
                 statusError: Color(hex: 0xE27068),
-                gridLine: Color.white.opacity(0.03),
+                gridLine: Color.white.opacity(0.032),
                 bookBoardFront: Color(hex: 0x1B2432),
                 bookBoardSpine: Color(hex: 0x131A25),
                 bookPageTop: Color(hex: 0x232F41),
                 bookEdge: Color(hex: 0x394B66),
+                bookShadow: Color.black.opacity(0.50)
+            )
+        case .forestNight:
+            return ArchivePalette(
+                isDark: true,
+                background: Color(hex: 0x0F1612),
+                surface: Color(hex: 0x16201A),
+                surfaceSubtle: Color(hex: 0x1E2B23),
+                surfaceRaised: Color(hex: 0x25352B),
+                inkPrimary: Color(hex: 0xE2ECE5),
+                inkSecondary: Color(hex: 0x9FB5A6),
+                inkMuted: Color(hex: 0x6E8576),
+                hairline: Color(hex: 0x25362C),
+                borderStrong: Color(hex: 0x344B3D),
+                primaryButtonBg: Color(hex: 0xDCEAE0),
+                primaryButtonFg: Color(hex: 0x101813),
+                statusOk: Color(hex: 0x65BD89),
+                statusWarn: Color(hex: 0xD6A954),
+                statusError: Color(hex: 0xDF6E66),
+                gridLine: Color.white.opacity(0.032),
+                bookBoardFront: Color(hex: 0x1B2820),
+                bookBoardSpine: Color(hex: 0x131D17),
+                bookPageTop: Color(hex: 0x24342A),
+                bookEdge: Color(hex: 0x364C3F),
                 bookShadow: Color.black.opacity(0.50)
             )
         }
@@ -277,7 +288,7 @@ extension Color {
     }
 }
 
-/// 档案微细方格背景（克制呈现纸墨质感）
+/// 档案微细方格背景（60pt 宽间距建筑稿纸网格 + 上下柔化渐隐，1:1 对齐 Android 视觉）
 struct ArchiveGridBackground<Content: View>: View {
     let palette: ArchivePalette
     let showGrid: Bool
@@ -288,7 +299,7 @@ struct ArchiveGridBackground<Content: View>: View {
             palette.background.ignoresSafeArea()
             if showGrid {
                 Canvas { context, size in
-                    let step: CGFloat = 24
+                    let step: CGFloat = 60
                     var path = Path()
                     var x: CGFloat = 0
                     while x <= size.width {
@@ -304,6 +315,18 @@ struct ArchiveGridBackground<Content: View>: View {
                     }
                     context.stroke(path, with: .color(palette.gridLine), lineWidth: 0.5)
                 }
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .white.opacity(0.25), location: 0.0),
+                            .init(color: .white, location: 0.14),
+                            .init(color: .white, location: 0.86),
+                            .init(color: .white.opacity(0.25), location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
             }

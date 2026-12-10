@@ -190,8 +190,15 @@ private final class IsometricShelfCanvasUIView: UIView, UIGestureRecognizerDeleg
     private func prefetchCovers(for items: [BookItem]) {
         prefetchTask?.cancel()
         prefetchTask = Task { [weak self] in
-            for book in items.prefix(24) {
+            // 优先加载焦点附近封面，随后继续补齐其余全部书目（移除 24 本硬截断）
+            let center = max(0, min(items.count - 1, self?.safeSelected ?? 0))
+            let indices = Array(0..<items.count).sorted { abs($0 - center) < abs($1 - center) }
+            for idx in indices {
                 if Task.isCancelled { return }
+                let book = items[idx]
+                if let lp = book.coverFilePath, !lp.isEmpty {
+                    continue
+                }
                 guard let url = book.coverUrl, !url.isEmpty else { continue }
                 if ArchiveImageLoader.cachedImage(for: url) != nil { continue }
                 if await ArchiveImageLoader.fetchImage(urlString: url, referer: book.coverReferer) != nil {
@@ -458,7 +465,12 @@ private final class IsometricShelfCanvasUIView: UIView, UIGestureRecognizerDeleg
             let edgeDist = abs((x + spineW * 0.5) - canvasW * 0.5) / (canvasW * 0.56)
             let alpha: CGFloat = (loopMode && edgeDist > 0.82) ? max(0.28, min(1.0, 1.0 - (edgeDist - 0.82) * 2.2)) : 1.0
 
-            let img = ArchiveImageLoader.cachedImage(for: book.coverUrl)
+            let img: UIImage?
+            if let lp = book.coverFilePath, !lp.isEmpty {
+                img = UIImage(contentsOfFile: ArchiveImageLoader.resolveLocalImagePath(lp))
+            } else {
+                img = ArchiveImageLoader.cachedImage(for: book.coverUrl)
+            }
             drawBookVolume(
                 ctx: ctx,
                 book: book,

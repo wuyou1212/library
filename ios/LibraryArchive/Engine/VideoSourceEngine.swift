@@ -961,8 +961,11 @@ final class VideoSourceEngine {
                 targetUrl = "\(host)/index.php/vod/show/id/1/page/\(page).html"
             }
 
-            guard let fetched = await fetchHtmlWithCfFallback(urlStr: targetUrl, referer: "\(host)/")
-                ?? (query == nil ? await fetchHtmlWithCfFallback(urlStr: host, referer: "\(host)/") : nil) else {
+            var fetchedOpt = await fetchHtmlWithCfFallback(urlStr: targetUrl, referer: "\(host)/")
+            if fetchedOpt == nil && query == nil {
+                fetchedOpt = await fetchHtmlWithCfFallback(urlStr: host, referer: "\(host)/")
+            }
+            guard let fetched = fetchedOpt else {
                 continue
             }
             let (parsedCats, items) = Self.parseGenericMacCmsHtmlList(html: fetched.html, baseUrl: fetched.finalUrl, source: source)

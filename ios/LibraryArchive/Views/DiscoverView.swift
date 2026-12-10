@@ -600,7 +600,7 @@ struct DiscoverView: View {
 
                 if allCats.count > 24 && !showingAll {
                     Button {
-                        withAnimation { showAllCategoriesForSource.insert(source.bookSourceUrl) }
+                        withAnimation { _ = showAllCategoriesForSource.insert(source.bookSourceUrl) }
                     } label: {
                         Text("展开全部 \(allCats.count) 个分类")
                             .font(.system(size: 12, weight: .semibold))
